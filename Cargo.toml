@@ -26,15 +26,16 @@ perf = ["gpui/profiler"]
 
 [dependencies]
 # GPUI from our Zed fork (github.com/ItayKarp/zed), pinned to one commit (S0.8.2). The fork is
-# upstream commit 2f808b3c plus one patch, branch `gpui-surface-colour`: the Metal surface
-# shader honors each video buffer's YCbCr matrix and range (S1.1 found HD colors wrong
-# without it). Upstream breaks its API often, so bump on purpose: rebase that branch onto the
-# new upstream commit (drop the patch once upstream has an equivalent), change every `rev`
-# below to the result, run `cargo update -p gpui`, then fix what broke. Keep the
-# dev-dependency entries on the same commit.
-gpui = { git = "https://github.com/ItayKarp/zed", rev = "3d49bee56ab059f70e578f757e133aa510a934e3", default-features = false, features = ["font-kit", "windows-manifest"] }
+# upstream commit 2f808b3c plus two patches, branch `gpui-windows-shared-texture`: the Metal
+# surface shader honors each video buffer's YCbCr matrix and range (S1.1 found HD colors wrong
+# without it), and on Windows `Window::paint_shared_texture` draws a texture another Direct3D
+# 11 device renders (the libVLC 4 spike's video). Upstream breaks its API often, so bump on
+# purpose: rebase that branch onto the new upstream commit (drop a patch once upstream has an
+# equivalent), change every `rev` below to the result, run `cargo update -p gpui`, then fix
+# what broke. Keep the dev-dependency entries on the same commit.
+gpui = { git = "https://github.com/ItayKarp/zed", rev = "acc5918b69a51c80bb652a0f75c166216b82ad35", default-features = false, features = ["font-kit", "windows-manifest"] }
 # `font-kit` is the macOS text system; without it GPUI's Mac backend draws no text.
-gpui_platform = { git = "https://github.com/ItayKarp/zed", rev = "3d49bee56ab059f70e578f757e133aa510a934e3", features = ["font-kit"] }
+gpui_platform = { git = "https://github.com/ItayKarp/zed", rev = "acc5918b69a51c80bb652a0f75c166216b82ad35", features = ["font-kit"] }
 anyhow = "1"
 dirs = "6"
 os_info = { version = "3", default-features = false }
@@ -149,9 +150,9 @@ winresource = "0.1"
 
 [dev-dependencies]
 # Headless window tests for the component kit (`ui::tests`).
-gpui = { git = "https://github.com/ItayKarp/zed", rev = "3d49bee56ab059f70e578f757e133aa510a934e3", features = ["test-support"] }
+gpui = { git = "https://github.com/ItayKarp/zed", rev = "acc5918b69a51c80bb652a0f75c166216b82ad35", features = ["test-support"] }
 # Screenshot tests (`screenshot_test`): the platform's text system and headless renderer.
-gpui_platform = { git = "https://github.com/ItayKarp/zed", rev = "3d49bee56ab059f70e578f757e133aa510a934e3", features = ["test-support"] }
+gpui_platform = { git = "https://github.com/ItayKarp/zed", rev = "acc5918b69a51c80bb652a0f75c166216b82ad35", features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Only used by `cargo run --example gen_icons` to regenerate the app icons. The version GPUI
 # uses, so test builds compile one resvg, usvg and tiny-skia instead of two.
@@ -173,20 +174,27 @@ test = true
 name = "update_manifest"
 test = true
 
+# The libVLC 4 spike (Windows): libVLC renders into a Direct3D 11 texture that GPUI draws.
+[[example]]
+name = "libvlc4_spike"
+test = true
+
 # Screenshot tests build the text system themselves: the platform that would own it must be
 # created on the main thread, and tests run on worker threads.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui_apple = { git = "https://github.com/ItayKarp/zed", rev = "3d49bee56ab059f70e578f757e133aa510a934e3", features = ["font-kit"] }
+gpui_apple = { git = "https://github.com/ItayKarp/zed", rev = "acc5918b69a51c80bb652a0f75c166216b82ad35", features = ["font-kit"] }
 
-# The S1.1 spike's CPU time and peak memory on Windows.
+# The S1.1 spike's CPU time and peak memory on Windows. The libVLC 4 spike's Direct3D 11 device
+# and shared texture; the version matches GPUI's.
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D10", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Security"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The tray icon's tests serve it over a private socket, a D-Bus peer-to-peer connection, since a
 # test can't count on a session bus (S8.16.1).
 zbus = { version = "5", default-features = false, features = ["p2p"] }
-gpui_wgpu = { git = "https://github.com/ItayKarp/zed", rev = "3d49bee56ab059f70e578f757e133aa510a934e3" }
+gpui_wgpu = { git = "https://github.com/ItayKarp/zed", rev = "acc5918b69a51c80bb652a0f75c166216b82ad35" }
 
 # Build profiles. Debug builds keep file and line numbers for panics and backtraces, not the
 # full debug info a debugger reads: less to write and link on every rebuild, and a GPUI binary
