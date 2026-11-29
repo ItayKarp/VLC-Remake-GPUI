@@ -153,7 +153,10 @@ pub(in crate::settings::registry) static ENTRIES: &[SettingDef] = &[
         Control::Number { unit: "" },
         number!(u32: prefs.performance.decoding_threads),
     )
-    .info("How many threads decode video. 0 lets VLC choose for this computer.")
+    .info(
+        "How many threads decode video. 0 lets VLC choose for this computer, up to 6. Fewer \
+         threads use less memory with 4K video; too few and it stutters.",
+    )
     .range(0., 64., 1.)
     .hint(threads_hint)
     .applies(ApplyMode::Restart)

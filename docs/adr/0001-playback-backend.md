@@ -264,6 +264,46 @@ which `Cargo.toml` now pins.
 **Proposed change to decision 1** (not decided): move to a pinned libVLC 4 nightly on Windows
 first, behind the backend trait, instead of waiting for the stable release.
 
+## Decoding threads on Windows with libVLC 3 (2026-11-30)
+
+Until then, what the app holds on Windows is libVLC 3's software decoder. Two facts set it:
+
+- **The GPU never decodes there.** `libvlc_video_set_callbacks` sets `avcodec-hw` to `none` on
+  the player, which turns the Windows decoders (`d3d11va`, `dxva2`) off; the log shows libVLC
+  finding `d3d11va` and then refusing it. The hardware decoding setting changes nothing on
+  Windows. (macOS is not affected: VideoToolbox is a decoder module of its own.)
+- **Each decoding thread keeps about two decoded pictures**, in CPU memory with `vmem`: 55 MB a
+  thread at 4K. Left alone, libVLC uses the cores plus one, up to 6, and up to 10 for HEVC.
+
+`video_spike` (path (a)), 20 s per run, same machine; memory is the peak working set:
+
+| Threads | 4K HDR10 film, 24 fps, 60 Mbit/s | 2160p60 HEVC 10-bit, 30 Mbit/s |
+|---|---|---|
+| 1 | 20.8% dropped, 546 MB | 63.2% dropped, 534 MB |
+| 2 | 0%, 909 MB | 0%, 903 MB |
+| 4 | 0%, 1,071 MB | 0%, 1,047 MB |
+| 6 | 0%, 1,172 MB | 0%, 1,164 MB |
+| 8 | 0%, 1,258 MB | 0.08%, 1,300 MB |
+| 10 (libVLC's choice for HEVC) | 0%, 1,284 MB | 0.08%, 1,412 MB |
+| 16 | 0%, 1,393 MB | 0.25%, 1,810 MB |
+
+**Done:** left to the app ("Decoding threads" at 0), video decodes on the cores plus one, up to
+**6** for every codec, HEVC included (`engine/libvlc/system_options.rs`). The seek preview's
+and the thumbnailer's decoders get **2**: they decode single pictures, not in real time. In
+the app, the 4K film went from 1,780 MB to 1,475 MB playing, and from 3,050 MB to 2,278 MB
+with the seek preview open. A slow computer with many cores may want more threads for 4K HEVC;
+this computer plays both files on 2, which holds 1,248 MB.
+
+**Not done**
+- **The GPU decoder through a media option.** `:avcodec-hw=d3d11va` on the media wins over the
+  player's `none`, and libVLC then decodes on the GPU and copies each picture back: 612 MB
+  for the 2160p60 file instead of 1,412 MB. But that copy and the conversion after it run on
+  one thread, at about 41 pictures a second for 4K 10-bit, so the file dropped 31%. It would
+  suit 4K at 30 fps and below, and it would bring Windows the subtitle and rotation limits
+  macOS has (10 and 3). libVLC 4 removes the question.
+- **The seek preview's decoder stays open** for as long as the media plays, 800 MB at 4K.
+  Closing it a few seconds after the pointer leaves the seek bar would give that back.
+
 ## Known limits and what each later story must do
 
 1. **`vmem` proposes the coded size, not the visible one.** For example, 1920×**1088** for

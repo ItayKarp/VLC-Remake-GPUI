@@ -19,20 +19,23 @@ use self::worker::{Message, Parts, PreviewWorker};
 use super::api::Event;
 use super::events::{ENCOUNTERED_ERROR, END_REACHED, PAUSED, TIME_CHANGED};
 use super::frame_sink::FrameSink;
+use super::system_options::HELPER_THREADS_ARGUMENT;
 use super::vmem::{self, Vmem};
 use crate::app::media::Media;
 use crate::engine::preview::{self, PreviewDecoder, PreviewRequest, PreviewSender};
 
 /// The preview instance's arguments: no audio output, subtitles, on-screen text or title, and
-/// software decoding (hardware decoding drops rotated video and competes with the main player).
+/// software decoding (hardware decoding drops rotated video and competes with the main player)
+/// on few threads (it decodes single pictures, and every thread holds decoded pictures).
 /// The thumbnailer's instance (S4.4.1) starts the same way.
-pub(super) const ARGUMENTS: [&str; 6] = [
+pub(super) const ARGUMENTS: [&str; 7] = [
     "--no-video-title-show",
     "--no-audio",
     "--no-spu",
     "--no-osd",
     "--no-sub-autodetect-file",
     "--avcodec-hw=none",
+    HELPER_THREADS_ARGUMENT,
 ];
 
 /// A [`PreviewDecoder`] on libVLC.
