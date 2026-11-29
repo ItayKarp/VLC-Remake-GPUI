@@ -304,6 +304,11 @@ this computer plays both files on 2, which holds 1,248 MB.
 - **The seek preview's decoder stays open** for as long as the media plays, 800 MB at 4K.
   Closing it a few seconds after the pointer leaves the seek bar would give that back.
 
+**What still plays:** [`docs/format-support-windows.md`](../format-support-windows.md) plays 146
+synthetic files (containers, codecs, sizes up to 8K, audio formats, subtitles, stills) in the
+app, in libVLC 3 on 6 threads and in the libVLC 4 spike: 143, 143 and 145 pass. The three
+the app misses (JPEG XL, WebP stills, H.266/VVC) are missing from libVLC 3.0.24 itself.
+
 ## Known limits and what each later story must do
 
 1. **`vmem` proposes the coded size, not the visible one.** For example, 1920×**1088** for
