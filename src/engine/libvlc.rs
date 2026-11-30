@@ -39,7 +39,6 @@ mod media_options;
 pub mod options;
 mod picture;
 mod prepare;
-pub mod preview;
 mod query;
 mod reopen;
 #[cfg(test)]
