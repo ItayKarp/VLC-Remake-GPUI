@@ -4,8 +4,8 @@
 //! - [`PreviewDecoder`] is the interface: open the media, ask for times, get [`PreviewEvent`]s
 //!   back through the channel it was built with.
 //! - [`flow`] is the decoder-independent request logic: one request at a time, the newest
-//!   waiting request replacing older ones, and timeouts so a slow or broken file never wedges
-//!   it.
+//!   waiting request replacing older ones, timeouts so a slow or broken file never wedges it,
+//!   and a decoder nobody asks any more put to sleep, so it stops holding decoded pictures.
 //! - The libVLC implementation lives in `libvlc::preview`; [`default_decoder`] falls back to one
 //!   that answers every request with "no picture" when libVLC is missing.
 

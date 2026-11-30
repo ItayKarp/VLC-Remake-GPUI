@@ -156,6 +156,12 @@ impl PreviewWorker {
                         (api.libvlc_media_player_stop)(self.player);
                         (api.libvlc_media_player_play)(self.player);
                     }
+                    // Stopping joins libVLC's threads and frees the decoder and its pictures;
+                    // the player keeps its media, so playing starts it again.
+                    Action::Sleep => (api.libvlc_media_player_stop)(self.player),
+                    Action::Wake => {
+                        (api.libvlc_media_player_play)(self.player);
+                    }
                 }
             }
         }

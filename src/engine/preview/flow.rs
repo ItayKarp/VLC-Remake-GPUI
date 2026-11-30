@@ -11,6 +11,10 @@
 //!
 //! Only one request runs at a time; while it runs, a newer request replaces any waiting one,
 //! so a fast-moving pointer costs one decode per picture actually shown, never a backlog.
+//!
+//! A paused decoder still holds its decoded pictures: 800 MB for 4K video. So one that nobody
+//! asked for [`IDLE_TIMEOUT`] is put to sleep, and the next request wakes it: the media starts
+//! again as it did when it was opened, and the request runs after its first picture.
 
 use std::time::{Duration, Instant};
 
@@ -22,6 +26,8 @@ pub const START_TIMEOUT: Duration = Duration::from_secs(8);
 pub const SEEK_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long to wait for the decoder to say it paused before carrying on anyway.
 pub const PAUSE_TIMEOUT: Duration = Duration::from_millis(500);
+/// How long the decoder stays paused without a request before it is put to sleep.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What the decoder should do next, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +44,10 @@ pub enum Action {
     Fail(u64),
     /// Start the media again from the top (it reached its end), staying muted.
     Restart,
+    /// Stop decoding and free the decoder's pictures, keeping the media.
+    Sleep,
+    /// Start the media again after [`Action::Sleep`], staying muted.
+    Wake,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +59,9 @@ enum Phase {
     /// Asked to pause, waiting for it to take effect.
     Pausing { since: Instant },
     /// Paused, waiting for a request.
-    Ready,
+    Ready { since: Instant },
+    /// Stopped after waiting too long; the next request starts the media again.
+    Asleep,
     /// Working on `request`; `landed` once the decoder reported a time since the seek.
     Seeking { request: PreviewRequest, since: Instant, landed: bool },
     /// The media can't make pictures (an error, no video, or it never started).
@@ -85,7 +97,12 @@ impl Flow {
     pub fn request(&mut self, request: PreviewRequest, now: Instant) -> Vec<Action> {
         match self.phase {
             Phase::Closed | Phase::Broken => vec![Action::Fail(request.id)],
-            Phase::Ready => self.start(request, now),
+            Phase::Ready { .. } => self.start(request, now),
+            Phase::Asleep => {
+                self.waiting = Some(request);
+                self.phase = Phase::Starting { since: now };
+                vec![Action::Wake]
+            }
             Phase::Starting { .. } | Phase::Pausing { .. } | Phase::Seeking { .. } => {
                 self.waiting = Some(request);
                 Vec::new()
@@ -104,7 +121,8 @@ impl Flow {
             Phase::Seeking { landed: false, .. }
             | Phase::Closed
             | Phase::Pausing { .. }
-            | Phase::Ready
+            | Phase::Ready { .. }
+            | Phase::Asleep
             | Phase::Broken => return Vec::new(),
         };
         self.phase = Phase::Pausing { since: now };
@@ -123,7 +141,7 @@ impl Flow {
         if !matches!(self.phase, Phase::Pausing { .. }) {
             return Vec::new();
         }
-        self.phase = Phase::Ready;
+        self.phase = Phase::Ready { since: now };
         self.next(now)
     }
 
@@ -131,9 +149,9 @@ impl Flow {
     pub fn ended(&mut self, now: Instant) -> Vec<Action> {
         let actions = match self.phase {
             Phase::Seeking { request, .. } => vec![Action::Fail(request.id), Action::Restart],
-            Phase::Pausing { .. } | Phase::Ready => vec![Action::Restart],
+            Phase::Pausing { .. } | Phase::Ready { .. } => vec![Action::Restart],
             Phase::Starting { .. } => return self.broken(),
-            Phase::Closed | Phase::Broken => return Vec::new(),
+            Phase::Closed | Phase::Asleep | Phase::Broken => return Vec::new(),
         };
         // The waiting request runs once the restarted media shows its first picture.
         self.phase = Phase::Starting { since: now };
@@ -148,7 +166,8 @@ impl Flow {
         self.broken()
     }
 
-    /// Time passed: gives up on a start or a picture that took too long.
+    /// Time passed: gives up on a start or a picture that took too long, and puts a decoder
+    /// nobody asked for a while to sleep.
     pub fn tick(&mut self, now: Instant) -> Vec<Action> {
         match self.phase {
             Phase::Starting { since } if now.duration_since(since) >= START_TIMEOUT => {
@@ -161,6 +180,10 @@ impl Flow {
             Phase::Pausing { since } if now.duration_since(since) >= PAUSE_TIMEOUT => {
                 self.paused(now)
             }
+            Phase::Ready { since } if now.duration_since(since) >= IDLE_TIMEOUT => {
+                self.phase = Phase::Asleep;
+                vec![Action::Sleep]
+            }
             _ => Vec::new(),
         }
     }
@@ -171,7 +194,8 @@ impl Flow {
             Phase::Starting { since } => Some(since + START_TIMEOUT),
             Phase::Seeking { since, .. } => Some(since + SEEK_TIMEOUT),
             Phase::Pausing { since } => Some(since + PAUSE_TIMEOUT),
-            Phase::Closed | Phase::Ready | Phase::Broken => None,
+            Phase::Ready { since } => Some(since + IDLE_TIMEOUT),
+            Phase::Closed | Phase::Asleep | Phase::Broken => None,
         }
     }
 
@@ -197,7 +221,7 @@ impl Flow {
 
 #[cfg(test)]
 mod tests {
-    use super::Action::{Deliver, Fail, Pause, Restart, Resume, Seek};
+    use super::Action::{Deliver, Fail, Pause, Restart, Resume, Seek, Sleep, Wake};
     use super::*;
 
     fn request(id: u64, secs: u64) -> PreviewRequest {
@@ -303,6 +327,47 @@ mod tests {
         flow.request(request(1, 10), now);
         flow.request(request(2, 20), now);
         assert_eq!(flow.failed(), [Fail(1), Fail(2)]);
+    }
+
+    #[test]
+    fn an_idle_decoder_sleeps_and_the_next_request_wakes_it() {
+        let now = Instant::now();
+        let mut flow = ready(now);
+        assert_eq!(flow.deadline(), Some(now + IDLE_TIMEOUT));
+        assert_eq!(flow.tick(now + IDLE_TIMEOUT / 2), []);
+        let later = now + IDLE_TIMEOUT;
+        assert_eq!(flow.tick(later), [Sleep]);
+        assert_eq!(flow.deadline(), None);
+        assert_eq!(flow.picture(later), [], "a picture on its way while stopping is ignored");
+        assert_eq!(flow.ended(later), []);
+        assert_eq!(flow.request(request(1, 40), later), [Wake]);
+        assert_eq!(flow.request(request(2, 50), later), [], "the newest request waits");
+        assert_eq!(flow.deadline(), Some(later + START_TIMEOUT));
+        assert_eq!(flow.picture(later), [Pause]);
+        assert_eq!(flow.paused(later), [Seek(secs(50)), Resume]);
+    }
+
+    #[test]
+    fn the_idle_time_counts_from_the_last_picture() {
+        let now = Instant::now();
+        let mut flow = ready(now);
+        let asked = now + IDLE_TIMEOUT / 2;
+        flow.request(request(1, 10), asked);
+        flow.time_changed();
+        assert_eq!(flow.picture(asked), [Pause, Deliver(1)]);
+        assert_eq!(flow.paused(asked), []);
+        assert_eq!(flow.tick(now + IDLE_TIMEOUT), [], "asked half-way: not idle yet");
+        assert_eq!(flow.tick(asked + IDLE_TIMEOUT), [Sleep]);
+    }
+
+    #[test]
+    fn a_sleeping_decoder_that_never_wakes_fails_its_requests() {
+        let now = Instant::now();
+        let mut flow = ready(now);
+        flow.tick(now + IDLE_TIMEOUT);
+        let later = now + IDLE_TIMEOUT;
+        assert_eq!(flow.request(request(1, 10), later), [Wake]);
+        assert_eq!(flow.tick(later + START_TIMEOUT), [Fail(1)]);
     }
 
     #[test]
