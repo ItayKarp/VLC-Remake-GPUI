@@ -1,11 +1,11 @@
-//! Making a preview strip: one grab per planned time, apart from any decoder, so it can be
-//! tested with a grabber that makes pictures up.
+//! Making a preview strip's pictures with a frame grabber: one grab per time, apart from any
+//! decoder, so it can be tested with a grabber that makes pictures up.
 
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
-use super::plan::Plan;
-use super::{Strip, Tile};
+use std::time::Duration;
+
+use super::{Strip, Tile, Work};
 use crate::engine::thumbnail::{FrameGrabber, Grab};
 
 /// After this many grabs in a row without a picture (as they arrive), the rest aren't tried:
@@ -23,30 +23,26 @@ pub enum Built {
     Stopped,
 }
 
-/// Makes the strip `plan` describes of the file at `path`, grabbing with `grabber`, several
-/// pictures at once when it can. It hands `report` the strip before the first grab (empty) and
-/// after every picture, and looks at `cancelled` after every grab.
+/// Adds the pictures of the work's file at `times` to `strip`, grabbing with `grabber`,
+/// several at once when it can. It hands `report` the strip after every picture, and looks
+/// whether the work was cancelled after every grab.
 pub fn build(
-    path: &Path,
-    plan: &Plan,
+    mut strip: Strip,
+    work: &Work<'_>,
+    times: &[Duration],
     grabber: &mut dyn FrameGrabber,
-    cancelled: &AtomicBool,
     mut report: impl FnMut(&Strip),
 ) -> Built {
-    let mut strip = Strip::default();
-    report(&strip);
+    let cancelled = work.cancelled;
     if cancelled.load(Ordering::Relaxed) {
         return Built::Stopped;
     }
-    let (mut misses, mut unavailable) = (0, false);
-    grabber.grab_each(path, &plan.times, &mut |time, grab| {
+    let mut misses = 0;
+    grabber.grab_each(work.path, times, &mut |time, grab| {
         let tile = match grab {
             Grab::Frame(frame) => Tile::new(time, &frame),
             Grab::Nothing => None,
-            Grab::Unavailable => {
-                unavailable = true;
-                return false;
-            }
+            Grab::Unavailable => return false,
         };
         if let Some(tile) = tile {
             misses = 0;
@@ -60,7 +56,7 @@ pub fn build(
     if cancelled.load(Ordering::Relaxed) {
         return Built::Stopped;
     }
-    if unavailable || strip.tiles().is_empty() {
+    if strip.tiles().is_empty() {
         return Built::Nothing;
     }
     Built::Strip(strip)
@@ -68,10 +64,19 @@ pub fn build(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::path::Path;
+    use std::sync::atomic::AtomicBool;
 
     use super::*;
     use crate::engine::preview::PreviewImage;
+    use crate::engine::preview::strip::StripOptions;
+    use crate::engine::preview::strip::plan::Plan;
+
+    /// The work of one test: any file, FFmpeg aside, stopped when `stop` says.
+    fn work(stop: &AtomicBool) -> Work<'_> {
+        let options = StripOptions { ffmpeg: false, workers: 0 };
+        Work { path: Path::new("video.mkv"), options, cancelled: stop }
+    }
 
     /// Makes a picture for every time `has` accepts, and counts the grabs.
     struct Fake<F: Fn(Duration) -> bool + Send> {
@@ -96,7 +101,8 @@ mod tests {
         let mut reports = Vec::new();
         let report = |strip: &Strip| reports.push(strip.tiles().len());
         let stop = AtomicBool::new(false);
-        let built = build(Path::new("video.mkv"), &plan, &mut grabber, &stop, report);
+        let times = &plan.times;
+        let built = build(Strip::default(), &work(&stop), times, &mut grabber, report);
         (built, grabber.grabs, reports)
     }
 
@@ -107,7 +113,7 @@ mod tests {
         let millis: Vec<_> = strip.tiles().iter().map(|tile| tile.time.as_millis()).collect();
         assert_eq!(millis, [0, 500, 1000, 1500, 2000, 2500, 3000, 3500]);
         assert_eq!(grabs, 8);
-        assert_eq!(reports, [0, 1, 2, 3, 4, 5, 6, 7, 8], "empty first, then after each picture");
+        assert_eq!(reports, [1, 2, 3, 4, 5, 6, 7, 8], "after each picture");
     }
 
     #[test]
@@ -131,11 +137,24 @@ mod tests {
     #[test]
     fn no_pictures_at_all_or_no_grabber_makes_nothing() {
         let (built, grabs, reports) = made(600, |_| false);
-        assert_eq!((built, grabs, reports), (Built::Nothing, MAX_MISSES, vec![0]));
+        assert_eq!((built, grabs, reports), (Built::Nothing, MAX_MISSES, Vec::new()));
         let plan = Plan::new(Duration::from_secs(60));
         let stop = AtomicBool::new(false);
         let mut none = crate::engine::thumbnail::NoFrames;
-        assert_eq!(build(Path::new("video.mkv"), &plan, &mut none, &stop, |_| {}), Built::Nothing);
+        let built = build(Strip::default(), &work(&stop), &plan.times, &mut none, |_| {});
+        assert_eq!(built, Built::Nothing);
+    }
+
+    #[test]
+    fn pictures_already_there_are_kept_and_count_as_a_strip() {
+        let mut strip = Strip::default();
+        strip.insert(Tile { time: Duration::from_secs(30), jpeg: vec![1].into() });
+        let stop = AtomicBool::new(false);
+        let mut none = crate::engine::thumbnail::NoFrames;
+        let times = [Duration::ZERO, Duration::from_secs(60)];
+        let built = build(strip, &work(&stop), &times, &mut none, |_| {});
+        let Built::Strip(strip) = built else { panic!("a strip") };
+        assert_eq!(strip.tiles().len(), 1, "what couldn't be grabbed is left out");
     }
 
     #[test]
@@ -144,7 +163,8 @@ mod tests {
         let mut grabber = Fake { has: |_| true, grabs: 0 };
         let stop = AtomicBool::new(false);
         let report = |strip: &Strip| stop.store(strip.tiles().len() == 3, Ordering::Relaxed);
-        let built = build(Path::new("video.mkv"), &plan, &mut grabber, &stop, report);
+        let times = &plan.times;
+        let built = build(Strip::default(), &work(&stop), times, &mut grabber, report);
         assert_eq!((built, grabber.grabs), (Built::Stopped, 3));
     }
 }
