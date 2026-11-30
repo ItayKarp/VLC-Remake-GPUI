@@ -53,6 +53,8 @@ fn read_back(frame: &Frame) -> Result<RgbaImage> {
         }
         #[cfg(target_os = "macos")]
         Frame::Surface(buffer) => surface::read_back(buffer),
+        #[cfg(target_os = "windows")]
+        Frame::Texture(_) => anyhow::bail!("a picture drawn on the GPU can't be read back yet"),
     }
 }
 

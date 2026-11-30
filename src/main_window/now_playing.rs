@@ -58,7 +58,7 @@ impl MainWindow {
         }
         let output = Output::new();
         let subtitles = subtitle_style::style(&settings::get(cx).prefs.subtitles);
-        let backend = engine::default_backend(output.sink(), Self::audio_config(cx), subtitles);
+        let backend = engine::default_backend(output.sinks(), Self::audio_config(cx), subtitles);
         self.attach_player(output, backend, window, cx)
     }
 
