@@ -10,6 +10,8 @@
 //! - [`libvlc`]: the real backend; [`default_backend`] falls back to one that reports
 //!   [`ErrorKind::BackendUnavailable`](state::ErrorKind::BackendUnavailable) when libVLC is
 //!   missing.
+//! - `libvlc4`: the libVLC 4 backend on Windows, used instead when its runtime is found at
+//!   startup ([`prepare_environment`]); it draws video on the GPU.
 //! - [`mock`]: a backend without media, for tests and for building UI without libVLC.
 //! - [`tracks`]: the audio, video and subtitle tracks, their names, cycling them and picking
 //!   them by the preferred [`language`]s (S1.6).
@@ -35,6 +37,8 @@ pub mod hdr;
 pub mod language;
 pub mod lengths;
 pub mod libvlc;
+#[cfg(target_os = "windows")]
+pub mod libvlc4;
 pub mod media_info;
 pub mod media_options;
 pub mod mock;
@@ -60,21 +64,52 @@ pub mod values;
 pub mod video;
 pub mod waveform;
 
-use std::sync::Arc;
-
 use audio::AudioConfig;
 use backend::{Backend, EventSender};
 use subtitle_style::SubtitleStyle;
-use video::VideoSink;
+use video::Sinks;
 
-pub use libvlc::runtime::prepare_environment;
-pub use libvlc::{loaded_version as loaded_libvlc_version, version as libvlc_version};
+/// Decides which libVLC this process plays through and points it at its plugins: libVLC 4
+/// where its runtime is found and loads (Windows), else libVLC 3.
+///
+/// # Safety
+///
+/// No other thread may read or write the environment during the call: call it at the start of
+/// `main`, before any thread starts.
+pub unsafe fn prepare_environment() {
+    // SAFETY: the caller's promise, passed on.
+    #[cfg(target_os = "windows")]
+    if unsafe { libvlc4::runtime::prepare_environment() } {
+        return;
+    }
+    // SAFETY: as above.
+    unsafe { libvlc::runtime::prepare_environment() };
+}
 
-/// The backend to play with, sending pictures to `video` and set up with `audio` and the
+/// The version string of the libVLC this process plays through (`3.0.23 Vetinari`), loading
+/// libVLC 3 if nothing has yet, or `None` when none can be loaded.
+pub fn libvlc_version() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    if let Some(version) = libvlc4::version() {
+        return Some(version);
+    }
+    libvlc::version()
+}
+
+/// The libVLC version string if a libVLC is already loaded; never loads one (crash reports).
+pub fn loaded_libvlc_version() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    if let Some(version) = libvlc4::version() {
+        return Some(version);
+    }
+    libvlc::loaded_version()
+}
+
+/// The backend to play with, sending video to `video` and set up with `audio` and the
 /// `subtitles` style: libVLC, or, when it can't be loaded, one that fails every open with a clear
 /// error. Pass it to [`Player::new`](player::Player::new).
 pub fn default_backend(
-    video: Arc<dyn VideoSink>,
+    video: Sinks,
     audio: AudioConfig,
     subtitles: SubtitleStyle,
 ) -> impl FnOnce(EventSender) -> Box<dyn Backend> {
@@ -83,11 +118,29 @@ pub fn default_backend(
 
 fn new_backend(
     events: EventSender,
-    video: Arc<dyn VideoSink>,
+    video: Sinks,
     audio: AudioConfig,
     subtitles: &SubtitleStyle,
 ) -> Box<dyn Backend> {
-    match libvlc::LibVlcBackend::new(events.clone(), Some(video), audio, subtitles) {
+    #[cfg(target_os = "windows")]
+    {
+        libvlc4::runtime::log_choice();
+        if libvlc4::is_chosen() {
+            let backend = libvlc4::LibVlc4Backend::new(events.clone(), video.textures);
+            return unless_unavailable(backend, events);
+        }
+    }
+    let backend =
+        libvlc::LibVlcBackend::new(events.clone(), Some(video.pictures), audio, subtitles);
+    unless_unavailable(backend, events)
+}
+
+/// `backend`, or, when it couldn't be made, one that fails every open with a clear error.
+fn unless_unavailable<B: Backend + 'static>(
+    backend: anyhow::Result<B>,
+    events: EventSender,
+) -> Box<dyn Backend> {
+    match backend {
         Ok(backend) => Box::new(backend),
         Err(error) => {
             tracing::error!("engine: libVLC is unavailable: {error:#}");
