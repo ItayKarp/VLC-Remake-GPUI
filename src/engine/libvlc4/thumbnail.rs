@@ -7,11 +7,12 @@
 //!   player and no video output. That costs about 0.1 s a picture for 1080p video and half a
 //!   second, on several processor cores, for 4K.
 //! - Many pictures of one file ([`FrameGrabber::grab_each`]) come from a player that stays
-//!   open on it and decodes on the GPU ([`Scrubber`]): under 0.1 s a keyframe picture and a
-//!   third of a second an exact one, whatever the video's size, on hardly any CPU. Keyframe
-//!   pictures (a long video's strip) all come from it; exact ones come from the parser until
-//!   one takes it [`SLOW_GRAB`], as 4K does. Where no player can start (no graphics device),
-//!   the parser makes them all.
+//!   open on it and decodes on the GPU ([`Scrubber`]): under 0.1 s a picture where a keyframe
+//!   will do, 0.2 to 0.3 s for the exact frame, on hardly any CPU. Pictures with slack for a
+//!   keyframe (a long video's strip) come from it from the start; exact ones come from the
+//!   parser until a picture takes it [`SLOW_GRAB`], as 4K does. The parser also makes any
+//!   picture the player misses, and the rest once it misses [`SCRUB_MISSES`] in a row; where
+//!   no player can start (no graphics device), it makes them all.
 //!
 //! The parser and its libVLC instance are created on the thread that first grabs.
 
@@ -45,6 +46,9 @@ const SCRUB_FROM: usize = 8;
 /// A parser's picture that took this long says the file is heavy enough for a player's exact
 /// pictures (a third of a second each) to be quicker.
 const SLOW_GRAB: Duration = Duration::from_millis(350);
+/// After this many pictures in a row a player failed to deliver, it is closed: the file is
+/// too heavy for it beside what else the GPU decodes.
+const SCRUB_MISSES: u32 = 2;
 
 /// The callbacks every request names; libVLC reads them until the request ends.
 static CALLBACKS: ThumbnailCallbacks =
@@ -99,28 +103,62 @@ impl FrameGrabber for LibVlc4Thumbnails {
         times: &[Duration],
         each: &mut dyn FnMut(Duration, Grab) -> bool,
     ) {
-        let mut scrubber = None;
-        // Keyframe pictures come from a player from the start; exact ones once the parser
-        // shows it is slow on this file. A player is tried once.
-        let (mut wanted, mut tried) = (self.settings.keyframes, false);
+        // Pictures with slack for keyframes (a long video's) come from a player from the
+        // start; exact ones once the parser shows it is slow on this file.
+        let mut player = Player { wanted: self.settings.keyframes(), ..Player::default() };
         for (index, &at) in times.iter().enumerate() {
-            if wanted && !tried && times.len() - index >= SCRUB_FROM {
-                (scrubber, tried) = (self.scrubber(path), true);
+            if player.wanted && !player.tried && times.len() - index >= SCRUB_FROM {
+                (player.scrubber, player.tried) = (self.scrubber(path), true);
             }
-            let grab = if let Some(scrubber) = &mut scrubber {
-                let frame = scrubber.picture_at(at);
-                frame
-                    .and_then(|frame| fit(frame, self.settings.bounds))
-                    .map_or(Grab::Nothing, Grab::Frame)
-            } else {
+            let grab = self.grab_with(&mut player, path, at, index == 0);
+            if !each(at, grab) {
+                break;
+            }
+        }
+    }
+}
+
+/// The player a run of pictures may come from, and how it is doing.
+#[derive(Default)]
+struct Player {
+    /// The player, once opened and while it delivers.
+    scrubber: Option<Scrubber>,
+    /// Whether a player should be opened for the pictures to come.
+    wanted: bool,
+    /// Whether a player was opened, or tried: that happens once.
+    tried: bool,
+    /// How many pictures in a row the player failed to deliver.
+    misses: u32,
+}
+
+impl LibVlc4Thumbnails {
+    /// The picture at `at` from `player` when it has one, else from the parser, which also
+    /// makes what the player fails to deliver. After [`SCRUB_MISSES`] in a row, the player is
+    /// given up.
+    fn grab_with(&mut self, player: &mut Player, path: &Path, at: Duration, first: bool) -> Grab {
+        let bounds = self.settings.bounds;
+        let shown = player.scrubber.as_mut().map(|scrubber| scrubber.picture_at(at));
+        match shown.map(|frame| frame.and_then(|frame| fit(frame, bounds))) {
+            Some(Some(frame)) => {
+                player.misses = 0;
+                Grab::Frame(frame)
+            }
+            Some(None) => {
+                player.misses += 1;
+                if player.misses == SCRUB_MISSES {
+                    tracing::info!(
+                        "libvlc4: the player misses pictures; the parser makes the rest"
+                    );
+                    player.scrubber = None;
+                }
+                self.grab(path, at)
+            }
+            None => {
                 let started = Instant::now();
                 let grab = self.grab(path, at);
                 // The first grab also sets the parser up, so its time says nothing of the file.
-                wanted = index > 0 && started.elapsed() > SLOW_GRAB;
+                player.wanted = !first && started.elapsed() > SLOW_GRAB;
                 grab
-            };
-            if !each(at, grab) {
-                break;
             }
         }
     }
@@ -198,7 +236,7 @@ impl Grabber {
             seek: ThumbnailSeek {
                 kind: SEEK_BY_TIME,
                 time: i64::try_from(at.as_micros()).unwrap_or(i64::MAX),
-                speed: if self.settings.keyframes { SEEK_FAST } else { SEEK_PRECISE },
+                speed: if self.settings.keyframes() { SEEK_FAST } else { SEEK_PRECISE },
             },
             hardware: false,
         };

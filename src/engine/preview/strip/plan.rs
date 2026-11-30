@@ -1,12 +1,12 @@
-//! Which pictures a preview strip holds: how far apart, whether keyframes will do, and the
-//! order to make them in.
+//! Which pictures a preview strip holds: how far apart, how exact each must be, and the order
+//! to make them in.
 //!
 //! - A long video gets [`TILES`] pictures, evenly spaced. A short one gets one every
 //!   [`MIN_SPACING`], which is as fine as a hand on the seek bar can point.
-//! - Pictures at least [`KEYFRAME_SPACING`] apart are taken from keyframes: a keyframe is at
-//!   most a few seconds before the time asked, which doesn't show at that spacing, and it is
-//!   about half the work. Closer pictures are decoded up to their time, or neighbours would
-//!   show the same keyframe.
+//! - A picture may be half a spacing from its time ([`Plan::slack`]): that far, it is still
+//!   the picture nearest the times it stands for. A grabber takes keyframes where that is
+//!   enough, which is much less work. Closer pictures are decoded up to their time, or
+//!   neighbours would show the same keyframe.
 //! - They are made coarse first: the start, the middle, the quarters, and so on. A strip that
 //!   is half made then covers the whole video at twice the spacing, not its first half.
 
@@ -16,14 +16,11 @@ use std::time::Duration;
 pub const TILES: u32 = 240;
 /// The closest two pictures are.
 pub const MIN_SPACING: Duration = Duration::from_millis(500);
-/// From this spacing up, pictures are taken from keyframes.
-pub const KEYFRAME_SPACING: Duration = Duration::from_secs(5);
-
 /// The pictures to make for one video.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
-    /// Whether each picture is the keyframe before its time, not the frame at it.
-    pub keyframes: bool,
+    /// How far from its time a picture may be: half the time from one picture to the next.
+    pub slack: Duration,
     /// The pictures' times, in the order to make them.
     pub times: Vec<Duration>,
 }
@@ -36,7 +33,7 @@ impl Plan {
         // Rounding the spacing down can leave room for one picture more: keep to the count.
         let count = u32::try_from(count).unwrap_or(TILES).min(TILES);
         let times = order(count).into_iter().map(|index| spacing * index).collect();
-        Self { keyframes: spacing >= KEYFRAME_SPACING, times }
+        Self { slack: spacing / 2, times }
     }
 }
 
@@ -68,9 +65,9 @@ mod tests {
     }
 
     #[test]
-    fn a_long_video_gets_evenly_spaced_keyframes() {
+    fn a_long_video_gets_evenly_spaced_pictures_with_slack() {
         let plan = Plan::new(Duration::from_hours(2));
-        assert!(plan.keyframes);
+        assert_eq!(plan.slack, Duration::from_secs(15));
         assert_eq!(plan.times.len(), TILES as usize);
         assert_eq!(plan.times[..3], [0, 3840, 1920].map(Duration::from_secs));
         assert_eq!(plan.times.iter().max(), Some(&Duration::from_secs(7170)));
@@ -79,11 +76,11 @@ mod tests {
     #[test]
     fn a_short_video_gets_exact_pictures_no_closer_than_the_least_spacing() {
         let plan = Plan::new(Duration::from_secs(10));
-        assert!(!plan.keyframes);
+        assert_eq!(plan.slack, MIN_SPACING / 2);
         assert_eq!(plan.times.len(), 20);
         assert_eq!(plan.times.iter().filter(|time| !time.is_zero()).min(), Some(&MIN_SPACING));
         let minutes = Plan::new(Duration::from_secs(600));
-        assert!(!minutes.keyframes);
+        assert_eq!(minutes.slack, Duration::from_millis(1250));
         assert_eq!(minutes.times[1], Duration::from_secs(320));
     }
 
