@@ -180,7 +180,9 @@ arrives through the Direct3D 11 callbacks, then port `visualizer.rs`'s variables
 
 **Stage 8: hardening and shipping.**
 - Device loss: stage 2 detects it and replaces the media player and the device. That was
-  tested with a pretended loss only, never against a real one (ADR 0001). The equalizer,
+  tested with a pretended loss only. A real graphics driver restart (Win+Ctrl+Shift+B) does
+  not remove the device: playback stalls for a second or a few and goes on by itself. A
+  removal proper needs `dxcap -forcetdr` and administrator rights (ADR 0001). The equalizer,
   devices and other settings of later stages must be told to the new player too
   (`recover.rs`, `PlayerSettings`).
 - The adapter: GPUI should say which adapter it draws on, instead of both sides following the
