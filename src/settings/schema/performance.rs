@@ -1,5 +1,6 @@
 //! Performance settings (Settings → Performance, S5.10.2): how video is decoded, how playback
-//! keeps up, VLC's priority, and the clock settings developers tune.
+//! keeps up, VLC's priority, how the seek bar's preview pictures are made, and the clock
+//! settings developers tune.
 
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +36,9 @@ pub struct PerformanceSettings {
     /// "Process priority": added to the priority of libVLC's threads; higher runs sooner.
     #[serde(deserialize_with = "lenient")]
     pub priority_offset: i32,
+    /// "Seek Previews": the seek bar's preview pictures.
+    #[serde(deserialize_with = "lenient")]
+    pub previews: PreviewSettings,
     /// "Encoder" (Developer).
     #[serde(deserialize_with = "lenient")]
     pub encoder: Encoder,
@@ -62,12 +66,34 @@ impl Default for PerformanceSettings {
             drop_late_frames: true,
             real_time_priority: false,
             priority_offset: 0,
+            previews: PreviewSettings::default(),
             encoder: Encoder::default(),
             decoder: Decoder::default(),
             clock_synchronisation: ClockSynchronisation::default(),
             clock_jitter_ms: DEFAULT_CLOCK_JITTER_MS,
             clock_average: DEFAULT_CLOCK_AVERAGE,
         }
+    }
+}
+
+/// "Seek Previews": the pictures the seek bar's hover card shows (S2.3.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PreviewSettings {
+    /// "Seek bar previews": whether videos get preview pictures at all.
+    #[serde(deserialize_with = "lenient")]
+    pub enabled: bool,
+    /// "Make previews with FFmpeg": whether FFmpeg helpers make them where they can.
+    #[serde(deserialize_with = "lenient")]
+    pub ffmpeg: bool,
+    /// "Preview workers": how many FFmpeg helpers work at once; `0` suits the computer.
+    #[serde(deserialize_with = "lenient")]
+    pub workers: u32,
+}
+
+impl Default for PreviewSettings {
+    fn default() -> Self {
+        Self { enabled: true, ffmpeg: true, workers: 0 }
     }
 }
 

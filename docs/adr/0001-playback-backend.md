@@ -431,6 +431,35 @@ or lost pictures in the main player. While it runs the app holds 970 MB of RAM a
 video memory; afterwards 460 MB and 1,095 MB. The pictures are tone-mapped by libVLC, so an
 HDR film's previews have its colours, which the libVLC 3 strip's don't.
 
+**FFmpeg makes a film's strip when it is there.** libVLC can make a picture only by opening
+the file for it or by seeking a whole player to it: 65 ms a picture at best. FFmpeg visits
+every point in one run and decodes nothing but the keyframe at each, and the points are
+independent, so several copies share them. It runs as helper programs beside the app, for
+this only; libVLC stays the player, and its grabbers make whatever FFmpeg doesn't (it is
+missing, it can't read the file, a helper fails, the strip needs exact frames). Measured in
+the app with the 4K film playing, 240 pictures:
+
+| Playing through | Helpers | Strip made in | Helpers' RAM | Main player |
+|---|---|---|---|---|
+| libVLC 4 | 4 on the processor | 4.6 s | 840-860 MB | 0 late, 0 lost (two runs) |
+| libVLC 4 | 1 on the processor (asked for) | 13.7 s | 237 MB | 0 late, 0 lost |
+| libVLC 3 | 1 on the GPU, 2 on the processor | 6.3 s | 869 MB | not counted |
+| libVLC 4, no FFmpeg | none: the GPU player | 18.4-20.3 s | none (the app: +550 MB) | 0 late, 0 lost |
+
+- The helpers use what the film leaves free: the processor when it decodes on the GPU
+  (libVLC 4), the GPU and half as many processor helpers when it decodes on the processor
+  (libVLC 3 on Windows). They run below the app's priority.
+- A helper's pictures are named by their timestamps, which say the point each is for and
+  where its keyframe lies: tiles carry their true times.
+- Outside the app, FFmpeg alone: one helper 8.5 s on the GPU or 14.2 s on two processor
+  threads; ten helpers 2.8 s at 1,750 MB. Two of seven such runs lost pictures (the cause not
+  looked into), which is why the frame grabber fills what is left out.
+- **Not done:** FFmpeg is not shipped with the app. It is used when it is on the computer
+  (`RVLC_FFMPEG`, an `ffmpeg` folder beside the executable, or the `PATH`). Shipping it needs a
+  build chosen and its licence checked against `docs/legal.md`. Whether the film stutters to
+  the eye while the helpers run was not looked at, only its late and lost counters. macOS and
+  Linux were not run.
+
 **Not done**
 - **The GPU decoder through a media option.** `:avcodec-hw=d3d11va` on the media wins over the
   player's `none`, and libVLC then decodes on the GPU and copies each picture back: 612 MB

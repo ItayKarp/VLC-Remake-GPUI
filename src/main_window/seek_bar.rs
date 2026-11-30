@@ -41,6 +41,7 @@ use super::MainWindow;
 use crate::engine::player::Player;
 use crate::engine::state::PlaybackState;
 use crate::engine::values::SeekTarget;
+use crate::settings;
 use crate::ui::popover::BoundsTracker;
 
 /// The seek bar's own state.
@@ -122,8 +123,8 @@ impl SeekBar {
 struct Seekable {
     player: Entity<Player>,
     duration: Duration,
-    /// Whether the card shows pictures: local video. Audio shows the time alone, and a network
-    /// stream isn't opened a second time for previews.
+    /// Whether the card shows pictures: local video, with previews on in the settings. Audio
+    /// shows the time alone, and a network stream isn't opened a second time for previews.
     pictures: bool,
 }
 
@@ -135,7 +136,8 @@ impl MainWindow {
         let can_seek = read.state().is_active() && read.is_seekable() != Some(false);
         let duration = read.duration().filter(|_| can_seek)?;
         let local = read.media()?.as_path().is_some();
-        let pictures = read.video_size().is_some() && local;
+        let wanted = settings::get(cx).prefs.performance.previews.enabled;
+        let pictures = read.video_size().is_some() && local && wanted;
         Some(Seekable { player, duration, pictures })
     }
 

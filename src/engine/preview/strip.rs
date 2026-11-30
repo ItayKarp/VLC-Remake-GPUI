@@ -5,12 +5,15 @@
 //!
 //! - [`plan`] chooses the times and the order to make them in: coarse first, so a strip being
 //!   made covers the whole length early and gets finer as it grows.
-//! - [`StripJob::start`] looks in the [`cache`], else grabs each picture ([`build`]) on a thread
-//!   of its own, reporting the strip so far after every picture. Dropping the job stops it.
+//! - [`StripJob::start`] looks in the [`cache`], else makes the pictures on a thread of its
+//!   own, reporting the strip so far as it grows. Dropping the job stops it.
+//! - The pictures come from FFmpeg helpers where they can ([`ffmpeg`]: a film's in a few
+//!   seconds), and from a frame grabber on the app's libVLC for the rest ([`build`]).
 //! - [`Strip::nearest`] finds the picture for a time.
 
 pub mod build;
 pub mod cache;
+pub mod ffmpeg;
 pub mod plan;
 mod tile;
 
@@ -26,7 +29,7 @@ use self::build::Built;
 use self::plan::Plan;
 pub use self::tile::Tile;
 use super::{MAX_HEIGHT, MAX_WIDTH};
-use crate::engine::thumbnail::{self, GrabSettings};
+use crate::engine::thumbnail::{self, GrabSettings, KEYFRAME_SLACK};
 
 /// The pictures of one media, in time order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -80,21 +83,41 @@ pub enum StripEvent {
 /// The receiving end of a job's reports.
 pub type StripReceiver = mpsc::UnboundedReceiver<StripEvent>;
 
+/// How a strip may be made (Settings → Performance → Seek Previews).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StripOptions {
+    /// Whether FFmpeg helpers make the pictures where they can.
+    pub ffmpeg: bool,
+    /// How many FFmpeg helpers work at once; 0 for as many as suit the computer.
+    pub workers: usize,
+}
+
 /// A strip being loaded or made for one file; dropping it stops the work.
 #[derive(Debug)]
 pub struct StripJob {
     cancelled: Arc<AtomicBool>,
 }
 
+/// What a job's thread works on.
+pub struct Work<'a> {
+    /// The video file.
+    pub path: &'a Path,
+    /// How its strip may be made.
+    pub options: StripOptions,
+    /// Set when the strip is no longer wanted: the work stops at the next picture.
+    pub cancelled: &'a AtomicBool,
+}
+
 impl StripJob {
-    /// Starts getting the strip of the file at `path`, `length` long, on a thread of its own.
-    pub fn start(path: PathBuf, length: Duration) -> (Self, StripReceiver) {
+    /// Starts getting the strip of the file at `path`, `length` long, on a thread of its own,
+    /// made as `options` say when it isn't cached.
+    pub fn start(path: PathBuf, length: Duration, options: StripOptions) -> (Self, StripReceiver) {
         let (sender, receiver) = mpsc::unbounded();
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = cancelled.clone();
-        let started = thread::Builder::new()
-            .name("preview-strip".into())
-            .spawn(move || run(&path, length, &flag, &sender));
+        let started = thread::Builder::new().name("preview-strip".into()).spawn(move || {
+            run(&Work { path: &path, options, cancelled: &flag }, length, &sender);
+        });
         if let Err(error) = started {
             tracing::warn!("preview strip: couldn't start a thread: {error}");
         }
@@ -108,15 +131,10 @@ impl Drop for StripJob {
     }
 }
 
-/// Loads or makes the strip of `path` and reports it through `events`, unless `cancelled`
-/// first.
-fn run(
-    path: &Path,
-    length: Duration,
-    cancelled: &AtomicBool,
-    events: &mpsc::UnboundedSender<StripEvent>,
-) {
-    let cached = cache::file_for(path);
+/// Loads or makes the strip of the work's file, `length` long, and reports it through
+/// `events`, unless cancelled first.
+fn run(work: &Work<'_>, length: Duration, events: &mpsc::UnboundedSender<StripEvent>) {
+    let cached = cache::file_for(work.path);
     let last = if let Some(strip) = cached.as_deref().and_then(cache::load) {
         Some(StripEvent::Done(Arc::new(strip)))
     } else {
@@ -124,30 +142,55 @@ fn run(
         let report = |strip: &Strip| {
             let _ = events.unbounded_send(StripEvent::Progress(Arc::new(strip.clone())));
         };
-        make(path, &Plan::new(length), cancelled, report, cached.as_deref())
+        make(work, &Plan::new(length), report, cached.as_deref())
     };
     if let Some(event) = last {
         let _ = events.unbounded_send(event);
     }
 }
 
-/// Makes the strip `plan` describes of `path`, handing `report` what there is as it grows, and
-/// caches it at `cached`. Answers the last thing to report; nothing when `cancelled`.
+/// Makes the strip `plan` describes of the work's file, handing `report` what there is as it
+/// grows (nothing, at first), and caches it at `cached`. Answers the last thing to report;
+/// nothing when cancelled.
 fn make(
-    path: &Path,
+    work: &Work<'_>,
     plan: &Plan,
-    cancelled: &AtomicBool,
-    report: impl FnMut(&Strip),
+    mut report: impl FnMut(&Strip),
     cached: Option<&Path>,
 ) -> Option<StripEvent> {
-    let settings = GrabSettings { bounds: (MAX_WIDTH, MAX_HEIGHT), slack: plan.slack };
-    let mut grabber = thumbnail::grabber(settings);
     let started = Instant::now();
-    match build::build(path, plan, grabber.as_mut(), cancelled, report) {
+    let mut strip = Strip::default();
+    report(&strip);
+    let mut left = plan.times.clone();
+    // FFmpeg's pictures are keyframes, which only a strip with slack for them may hold.
+    if work.options.ffmpeg && plan.slack >= KEYFRAME_SLACK {
+        left = ffmpeg::fill(&mut strip, work, &left, &mut report);
+    }
+    match grab_rest(work, plan, strip, &left, report) {
         Built::Strip(strip) => Some(made(strip, started.elapsed(), cached)),
-        Built::Nothing => Some(none_of(path)),
+        Built::Nothing => Some(none_of(work.path)),
         Built::Stopped => None,
     }
+}
+
+/// Adds the pictures at `left`, which FFmpeg didn't make, to `strip` with a frame grabber on
+/// the app's libVLC. No grabber is made when nothing is left.
+fn grab_rest(
+    work: &Work<'_>,
+    plan: &Plan,
+    strip: Strip,
+    left: &[Duration],
+    report: impl FnMut(&Strip),
+) -> Built {
+    if work.cancelled.load(Ordering::Relaxed) {
+        return Built::Stopped;
+    }
+    if left.is_empty() {
+        return if strip.tiles().is_empty() { Built::Nothing } else { Built::Strip(strip) };
+    }
+    let settings = GrabSettings { bounds: (MAX_WIDTH, MAX_HEIGHT), slack: plan.slack };
+    let mut grabber = thumbnail::grabber(settings);
+    build::build(strip, work, left, grabber.as_mut(), report)
 }
 
 /// What to report of a `strip` that took `took` to make, once it is cached at `cached`.

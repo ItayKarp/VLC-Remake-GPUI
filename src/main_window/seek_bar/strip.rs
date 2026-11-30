@@ -11,8 +11,9 @@ use std::time::Duration;
 use futures::StreamExt as _;
 use gpui::{App, AsyncApp, Context, Task, WeakEntity};
 
-use crate::engine::preview::strip::{StripEvent, StripJob, StripReceiver};
+use crate::engine::preview::strip::{StripEvent, StripJob, StripOptions, StripReceiver};
 use crate::main_window::MainWindow;
+use crate::settings;
 
 /// The work getting the loaded video's strip.
 #[derive(Default)]
@@ -34,14 +35,20 @@ impl MainWindow {
         if state.media.as_ref() == Some(&path) {
             return;
         }
-        let (job, receiver) = StripJob::start(path.clone(), length);
+        let previews = settings::get(cx).prefs.performance.previews;
+        let options = StripOptions { ffmpeg: previews.ffmpeg, workers: previews.workers as usize };
+        let (job, receiver) = StripJob::start(path.clone(), length, options);
         let follow = cx.spawn(async move |this, cx| follow(receiver, this, cx).await);
         *state = StripState { media: Some(path), _job: Some(job), _follow: Some(follow) };
     }
 
-    /// The loaded file and its length, when it is a local video whose length is known: audio
-    /// has no pictures, and a network stream isn't opened a second time for them.
+    /// The loaded file and its length, when it is a local video whose length is known and
+    /// previews are on (Settings → Performance): audio has no pictures, and a network stream
+    /// isn't opened a second time for them.
     fn strip_source(&self, cx: &App) -> Option<(PathBuf, Duration)> {
+        if !settings::get(cx).prefs.performance.previews.enabled {
+            return None;
+        }
         let player = self.loaded_player(cx)?.read(cx);
         player.video_size()?;
         let length = player.duration().filter(|length| !length.is_zero())?;

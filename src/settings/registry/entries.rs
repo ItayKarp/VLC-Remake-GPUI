@@ -15,6 +15,7 @@ mod network;
 mod performance;
 mod play_order;
 mod playback;
+mod previews;
 mod privacy;
 mod recording;
 mod subtitle_style;
@@ -32,7 +33,7 @@ use crate::engine::language::Language;
 
 /// Every category's rows, in sidebar order (General, Interface and Playback in two parts each,
 /// Video in five, Audio in four, Subtitles in two).
-pub(super) static PAGES: [&[SettingDef]; 23] = [
+pub(super) static PAGES: [&[SettingDef]; 24] = [
     general::ENTRIES,
     diagnostics::ENTRIES,
     window::ENTRIES,
@@ -55,6 +56,7 @@ pub(super) static PAGES: [&[SettingDef]; 23] = [
     library::ENTRIES,
     network::ENTRIES,
     performance::ENTRIES,
+    previews::ENTRIES,
     recording::ENTRIES,
 ];
 
