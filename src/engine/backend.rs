@@ -6,6 +6,8 @@
 //! thread. That is what keeps commands out of libVLC's event callbacks, where calling back into
 //! libVLC deadlocks.
 
+mod queue;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -28,6 +30,8 @@ use super::stream_out::StreamTarget;
 use super::tracks::{TrackId, TrackKind, Tracks};
 use super::values::{BackendSeek, Generation, Offset, Rate, Start, StepDirection, Volume};
 use crate::app::media::Media;
+
+pub use queue::CommandQueue;
 
 /// Something the backend observed about the media it is playing.
 #[derive(Clone, Debug, PartialEq)]
