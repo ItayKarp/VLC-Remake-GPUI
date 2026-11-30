@@ -193,6 +193,142 @@ samples (S9.8.1).
 - **Load libVLC at run time** (`libloading`), as the spike does. CI and contributors then
   build without it, and a missing runtime becomes a clear error instead of a launch crash.
 
+## libVLC 4 spike on Windows (2026-11-30)
+
+**Why:** on Windows the app (libVLC 3.0.24, path (a)) holds 1.75 GB while playing a 4K HDR10
+film and 3 GB once the seek preview has opened, where the official VLC 3 holds 431 MB. A scan
+of the process found 45–48 decoded 4K 10-bit pictures of 24 MB each: with `vmem`, libVLC 3
+keeps its decoder's picture pool in CPU memory even when the GPU decodes. Path (d) would not
+remove that pool; only a GPU output does. The spike checks whether libVLC 4's does, inside GPUI.
+
+**Prototype:** [`examples/libvlc4_spike`](../../examples/libvlc4_spike/main.rs). libVLC 4
+renders through `libvlc_video_set_output_callbacks` (Direct3D 11) with a device the spike
+creates, into a texture shared by NT handle; GPUI opens the handle on its own device and
+draws it under its own elements. It needs one GPUI change, `Window::paint_shared_texture`
+(137 lines in `gpui/src/scene.rs`, `gpui/src/window.rs` and
+`gpui_windows/src/directx_renderer.rs`; it reuses the polychrome sprite pipeline, so no new
+shader). That change is commit `acc5918b` on the fork's `gpui-windows-shared-texture` branch,
+which `Cargo.toml` now pins.
+
+**Machine:** Intel Core i7-12700K (20 threads), 32 GB, GeForce RTX 3060 Ti (driver
+32.0.16.1714), 2560×1440 display at 59.94 Hz and 100% scale, Windows 11 Pro 26200. libVLC
+`4.0.0-dev` nightly `a75e766d` (`nightly-win64-llvm`, 2026-11-29). Release builds.
+**Memory** is private bytes; **CPU** is cores kept busy by the whole process.
+
+| File | Player | Shown fps | Late / lost | CPU | Memory |
+|---|---|---|---|---|---|
+| 4K HDR10 film (HEVC 10-bit, 24 fps, 60 Mbit/s) | App, libVLC 3, tone mapping on | — | — | 7.8 | 1,780 MB; 3,050 MB with the seek preview open |
+| Same | App, libVLC 3, HDR off (GPU decoding) | — | — | 2.2 | 1,740 MB |
+| Same | Official VLC 3.0.24 | — | — | 0.3 | 431 MB |
+| Same, 60 s | **Spike, libVLC 4**, 2560×1380 | 23.8 | 0 / 0 | 0.32 | **705 MB** |
+| 2160p60 HEVC 10-bit (synthetic, 36 s) | **Spike, libVLC 4**, 2560×1380 | 60.0 | 3.5–5.9% / 0 | 0.22 | **429 MB** |
+
+**What works**
+- **No picture reaches CPU memory.** The GPU decodes (`d3d11va`) and libVLC draws into our
+  texture. The 24 MB picture pool and the 31 MB BGRA copies are gone; what remains is about
+  forty 11–15 MB buffers of libVLC's own.
+- **HDR is tone-mapped by libVLC**, on the GPU: the spike answers `update_output` with sRGB
+  BT.709 and libVLC converts PQ BT.2020 to it. The film looks right (not washed out); it was
+  not compared with a reference. `engine/hdr/` and its software decoding are not needed here.
+- **GPUI draws over the video and gets its input.** A translucent bar blends over the picture
+  and its button counts clicks. No child window, so no airspace problem (decision 4 stands).
+- **Subtitles over hardware frames** are drawn by libVLC (limit 10 goes away).
+- libVLC letterboxes and scales to the size the window reports, in device pixels.
+
+**What it takes**
+- **The two devices' work is not ordered.** Rendering straight into one shared texture showed
+  a block of garbage (the texture's memory tile at x ≥ 2048) in 11 of 24 captures at
+  2560×1380: GPUI sampled the texture while libVLC was drawing the next picture. The spike
+  renders into three textures in turn and shows one only after an event query says the GPU
+  finished it; 0 of 40 captures then show the defect. The wait costs libVLC's video thread
+  0.8 ms per picture on average, 4.9 ms at most.
+- **The API is not the one we call.** In this nightly events are a callback struct given to
+  `libvlc_media_player_new` (there is no `libvlc_events.h`), media are created without an
+  instance, tracks come as track lists, stopping is asynchronous and times are microseconds.
+  Most of `src/engine/libvlc/` is touched, and a later nightly may change it again: pin one
+  build and check its headers on every update.
+
+**Not answered yet**
+- Sound: libVLC logged `too low audio sample frequency (0)` once at the start of the film
+  (Dolby TrueHD), and nobody listened to the run.
+- 3.5–5.9% of the 2160p60 pictures were shown late (none lost) on the 59.94 Hz display; the
+  cause was not looked for.
+- Tone-mapping quality against the app's own, HDR passed through to an HDR display, and
+  Dolby Vision.
+- What the engine does with CPU pictures today: snapshots (S8.4), the seek preview and
+  thumbnails, video filters, rotation, and the visualizers.
+- Device loss, a second GPU (the devices must share an adapter), and what libVLC renders
+  while the window is hidden.
+- macOS and Linux: libVLC 4's OpenGL and Metal outputs, and GPUI's side of them.
+
+**Proposed change to decision 1** (not decided): move to a pinned libVLC 4 nightly on Windows
+first, behind the backend trait, instead of waiting for the stable release.
+
+## Decoding threads on Windows with libVLC 3 (2026-11-30)
+
+Until then, what the app holds on Windows is libVLC 3's software decoder. Two facts set it:
+
+- **The GPU never decodes there.** `libvlc_video_set_callbacks` sets `avcodec-hw` to `none` on
+  the player, which turns the Windows decoders (`d3d11va`, `dxva2`) off; the log shows libVLC
+  finding `d3d11va` and then refusing it. The hardware decoding setting changes nothing on
+  Windows. (macOS is not affected: VideoToolbox is a decoder module of its own.)
+- **Each decoding thread keeps about two decoded pictures**, in CPU memory with `vmem`: 55 MB a
+  thread at 4K. Left alone, libVLC uses the cores plus one, up to 6, and up to 10 for HEVC.
+
+`video_spike` (path (a)), 20 s per run, same machine; memory is the peak working set:
+
+| Threads | 4K HDR10 film, 24 fps, 60 Mbit/s | 2160p60 HEVC 10-bit, 30 Mbit/s |
+|---|---|---|
+| 1 | 20.8% dropped, 546 MB | 63.2% dropped, 534 MB |
+| 2 | 0%, 909 MB | 0%, 903 MB |
+| 4 | 0%, 1,071 MB | 0%, 1,047 MB |
+| 6 | 0%, 1,172 MB | 0%, 1,164 MB |
+| 8 | 0%, 1,258 MB | 0.08%, 1,300 MB |
+| 10 (libVLC's choice for HEVC) | 0%, 1,284 MB | 0.08%, 1,412 MB |
+| 16 | 0%, 1,393 MB | 0.25%, 1,810 MB |
+
+**Done:** left to the app ("Decoding threads" at 0), video decodes on the cores plus one, up to
+**6** for every codec, HEVC included (`engine/libvlc/system_options.rs`). The seek preview's
+and the thumbnailer's decoders get **2**: they decode single pictures, not in real time. In
+the app, the 4K film went from 1,780 MB to 1,475 MB playing, and from 3,050 MB to 2,278 MB
+with the seek preview open. A slow computer with many cores may want more threads for 4K HEVC;
+this computer plays both files on 2, which holds 1,248 MB.
+
+**Also done: the seek preview decodes nothing at hover.** The second decoder that answered
+each hover stayed open for as long as the media played, paused but holding its decoded
+pictures: the 800 MB between 1,475 MB and 2,278 MB above. Streaming services and IINA don't
+decode at hover; they show pictures made ahead of time. The app now does the same
+(`engine/preview/strip.rs`): when a local video loads, a job makes up to 240 pictures of it in
+the background with the thumbnailer's grabber, the seek bar shows the nearest one, and the
+finished strip is cached. The preview decoder and its code are gone. With the 4K film in a
+1280×800 window:
+
+| | Committed (private) | In use (working set) |
+|---|---|---|
+| While the strip is made, the first 116 s of a file never played before | 2,321–2,340 MB | 1,466–1,508 MB |
+| After that, hovering or not | 1,490–1,560 MB | 1,170–1,260 MB |
+| A file whose strip is cached, hovering | 1,488–1,515 MB | 1,170–1,205 MB |
+
+The grabber commits a 4K decoder's whole picture pool but touches little of it, as each grab
+stops at its first picture: 800 MB committed, about 250 MB in use. The strip is 2.5 MB on
+disk. A 70-second 1080p60 file's strip (140 exact pictures) took 29 s. One keyframe picture of
+the 4K film costs libVLC about 0.47 s, an exact one about 0.8 s. A first version made the
+strip on the first hover and kept the decoder for the gaps; with both running it committed
+3,100 MB, so the decoder went and the strip starts at once.
+
+**Not done**
+- **The GPU decoder through a media option.** `:avcodec-hw=d3d11va` on the media wins over the
+  player's `none`, and libVLC then decodes on the GPU and copies each picture back: 612 MB
+  for the 2160p60 file instead of 1,412 MB. But that copy and the conversion after it run on
+  one thread, at about 41 pictures a second for 4K 10-bit, so the file dropped 31%. It would
+  suit 4K at 30 fps and below, and it would bring Windows the subtitle and rotation limits
+  macOS has (10 and 3). libVLC 4 removes the question.
+
+**What still plays:** [`docs/format-support-windows.md`](../format-support-windows.md) plays 146
+synthetic files (containers, codecs, sizes up to 8K, audio formats, subtitles, stills) in the
+app, in libVLC 3 on 6 threads and in the libVLC 4 spike: 143, 143 and 145 pass. The three
+the app misses (JPEG XL, WebP stills, H.266/VVC) are missing from libVLC 3.0.24 itself.
+
 ## Known limits and what each later story must do
 
 1. **`vmem` proposes the coded size, not the visible one.** For example, 1920×**1088** for

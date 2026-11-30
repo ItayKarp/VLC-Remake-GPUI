@@ -3,8 +3,19 @@
 //! since these options apply at the next launch.
 
 use std::sync::OnceLock;
+use std::thread;
 
 use crate::engine::system_options::{Ciphers, SystemOptions};
+
+/// The most threads that decode video when the count is left to the app. Left to itself,
+/// libVLC uses the cores plus one, up to 6, and up to 10 for HEVC. Its software decoder keeps
+/// about two decoded pictures per thread, in CPU memory with `vmem` (about 55 MB a thread at
+/// 4K), so HEVC gets the 6 every other codec has. Measured on Windows (ADR 0001): 4K60 HEVC
+/// 10-bit drops nothing at 6, and holds 250 MB less than at 10.
+const AUTOMATIC_THREADS_MAX: u32 = 6;
+/// The threads a helper decoder gets (thumbnails, the seek bar's preview strip): it decodes single
+/// pictures, not in real time, and its decoder's pictures are as large as the player's.
+pub(super) const HELPER_THREADS_ARGUMENT: &str = "--avcodec-threads=2";
 
 /// The options [`set`] set.
 static SYSTEM: OnceLock<SystemOptions> = OnceLock::new();
@@ -24,12 +35,18 @@ pub(super) fn hardware_decoding() -> bool {
     SYSTEM.get().is_none_or(|options| options.hardware_decoding)
 }
 
-/// The arguments `options` add; defaults add nothing.
+/// The arguments `options` add; defaults add only the decoding threads.
 pub fn arguments(options: &SystemOptions) -> Vec<String> {
+    let cores = thread::available_parallelism().map_or(1, |cores| cores.get() as u32);
+    arguments_on(options, cores)
+}
+
+/// [`arguments`] on a computer with `cores` logical cores.
+fn arguments_on(options: &SystemOptions, cores: u32) -> Vec<String> {
     let defaults = SystemOptions::default();
     let mut arguments = caching(options, &defaults);
     arguments.extend(network(options));
-    arguments.extend(decoding(options));
+    arguments.extend(decoding(options, cores));
     arguments.extend(timing(options, &defaults));
     arguments
 }
@@ -72,7 +89,17 @@ fn gnutls_priorities(ciphers: Ciphers) -> &'static str {
     }
 }
 
-fn decoding(options: &SystemOptions) -> Vec<String> {
+/// How many threads decode video: the count `asked` for, or for 0 libVLC's own choice (the
+/// cores, plus one when there are several) up to [`AUTOMATIC_THREADS_MAX`].
+fn decoding_threads(asked: u32, cores: u32) -> u32 {
+    if asked > 0 {
+        return asked;
+    }
+    let automatic = if cores > 1 { cores + 1 } else { 1 };
+    automatic.min(AUTOMATIC_THREADS_MAX)
+}
+
+fn decoding(options: &SystemOptions, cores: u32) -> Vec<String> {
     let mut arguments = Vec::new();
     if options.post_processing > 0 {
         arguments.push(format!("--postproc-q={}", options.post_processing));
@@ -80,9 +107,8 @@ fn decoding(options: &SystemOptions) -> Vec<String> {
     if options.skip_loop_filter > 0 {
         arguments.push(format!("--avcodec-skiploopfilter={}", options.skip_loop_filter));
     }
-    if options.decoding_threads > 0 {
-        arguments.push(format!("--avcodec-threads={}", options.decoding_threads));
-    }
+    let threads = decoding_threads(options.decoding_threads, cores);
+    arguments.push(format!("--avcodec-threads={threads}"));
     if let Some(decoder) = options.decoder {
         arguments.push(format!("--codec={decoder},any"));
     }
@@ -137,8 +163,17 @@ mod tests {
     use crate::engine::system_options::{Caching, Proxy};
 
     #[test]
-    fn defaults_add_nothing() {
-        assert_eq!(arguments(&SystemOptions::default()), Vec::<String>::new());
+    fn defaults_add_only_the_automatic_threads() {
+        let defaults = SystemOptions::default();
+        assert_eq!(arguments_on(&defaults, 20), ["--avcodec-threads=6"]);
+        assert_eq!(arguments_on(&defaults, 4), ["--avcodec-threads=5"]);
+        assert_eq!(arguments_on(&defaults, 1), ["--avcodec-threads=1"]);
+    }
+
+    #[test]
+    fn asked_threads_are_used_as_they_are() {
+        assert_eq!(decoding_threads(16, 4), 16);
+        assert_eq!(decoding_threads(2, 20), 2);
     }
 
     #[test]
@@ -159,7 +194,7 @@ mod tests {
             ..SystemOptions::default()
         };
         assert_eq!(
-            arguments(&options),
+            arguments_on(&options, 20),
             [
                 "--network-caching=3000",
                 "--http-proxy=http://me@proxy:8080/",
