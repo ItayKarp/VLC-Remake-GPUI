@@ -59,6 +59,7 @@ cargo test engine::libvlc4 -- --ignored --test-threads 1   # with the runtime an
 - `worker.rs`, `control.rs`, `query.rs`: the worker thread that owns the handles.
 - `output.rs`, `d3d.rs`, `ring.rs`, `presenter.rs`, `render_size.rs`: the Direct3D 11 output.
 - `fine_timer.rs`: 1 ms Windows timers while media plays.
+- `recover.rs`: a lost Direct3D device is answered with a new media player on a new device.
 - `src/video/texture.rs`, `Frame::Texture`: the picture is painted with
   `Window::paint_shared_texture`; the view's framing, drawn subtitles, docked card, video
   window and Picture in Picture are unchanged.
@@ -81,6 +82,8 @@ What libVLC 4 does differently from libVLC 3, as found:
   window's, and under a lock no output callback takes. The first version reported from the
   window's thread under the lock `swap` also took, and froze the app on the first
   software-decoded file of the corpus.
+- **The video output, and with it the Direct3D device, lives as long as the media player.**
+  A new device needs a new player (`recover.rs`).
 - **A picture counts as late when rendering it ends after its time, by any amount.** libVLC
   asks Windows for 5 ms timers and leaves itself 4 ms of margin; with 1 ms timers no picture
   was late (ADR 0001).
@@ -176,8 +179,10 @@ normalizer, the test tone (a second player on the same instance, as today), cork
 arrives through the Direct3D 11 callbacks, then port `visualizer.rs`'s variables.
 
 **Stage 8: hardening and shipping.**
-- Device loss: stage 2 detects it and reopens on a new device; it was never tested against a
-  real loss (ADR 0001).
+- Device loss: stage 2 detects it and replaces the media player and the device. That was
+  tested with a pretended loss only, never against a real one (ADR 0001). The equalizer,
+  devices and other settings of later stages must be told to the new player too
+  (`recover.rs`, `PlayerSettings`).
 - The adapter: GPUI should say which adapter it draws on, instead of both sides following the
   same rule.
 - Machines without a Direct3D 11 GPU (remote desktop, virtual machines): the backend then
