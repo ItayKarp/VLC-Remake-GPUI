@@ -28,7 +28,7 @@ impl Worker {
         unsafe {
             match command {
                 Command::Open { media, start, generation } => self.open(media, start, generation),
-                Command::Play => self.start_playing(),
+                Command::Play => self.play(),
                 Command::Pause => (api.libvlc_media_player_set_pause)(player, 1),
                 Command::Stop => self.stop(),
                 Command::Seek(to) => self.seek(to),
@@ -50,6 +50,13 @@ impl Worker {
                 Command::SetMediaOptions(options) => self.media_options = options,
                 _ => {}
             }
+        }
+    }
+
+    /// Resumes paused media, or starts stopped or ended media again; ignored with nothing open.
+    fn play(&mut self) {
+        if !self.media.is_null() {
+            self.start_playing();
         }
     }
 

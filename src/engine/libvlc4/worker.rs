@@ -11,7 +11,7 @@ use std::time::Duration;
 use super::api::{Instance, LibVlc, Media, MediaPlayer};
 use super::events::Shared;
 use super::fine_timer::FineTimer;
-use super::output::Output;
+use super::output::{Notice, Output};
 use super::types::MediaStats;
 use crate::app::media::Media as Source;
 use crate::engine::backend::{BackendEvent, Command};
@@ -53,8 +53,8 @@ pub enum Message {
     Failed(Generation),
     /// The player stopped on a command.
     Stopped,
-    /// The Direct3D device the video is drawn with was lost.
-    DeviceLost,
+    /// The video output needs the worker to act.
+    Output(Notice),
     /// Stop, release everything, and exit.
     Shutdown,
 }
@@ -123,7 +123,8 @@ impl Worker {
                 Message::Ended(generation) => self.ended(generation),
                 Message::Failed(generation) => self.failed(generation),
                 Message::Stopped => self.blank_unless_playing(),
-                Message::DeviceLost => self.recover_device(),
+                Message::Output(Notice::DeviceLost) => self.recover_device(),
+                Message::Output(Notice::SizeDue) => self.output.report_size(),
                 Message::Shutdown => break,
             }
         }
@@ -214,6 +215,7 @@ impl Worker {
         // SAFETY: the player is live.
         if unsafe { (self.vlc.api.libvlc_media_player_play)(self.handles.player) } != 0 {
             self.shared.nothing_started();
+            self.fine_timer = None;
             tracing::warn!("libvlc4: play failed: {}", self.vlc.last_error());
             self.shared.send(BackendEvent::State(PlaybackState::Error(ErrorKind::OpenFailed)));
         }
