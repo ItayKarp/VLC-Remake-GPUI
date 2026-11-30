@@ -97,8 +97,10 @@ use std::thread::{self, JoinHandle};
 
 use anyhow::{Context as _, Result, anyhow};
 
-pub(super) use self::api::borrowed_string;
 use self::api::LibVlc;
+// Only the libVLC 4 backend, which exists on Windows only, uses it outside this module.
+#[cfg(target_os = "windows")]
+pub(super) use self::api::borrowed_string;
 use self::events::Shared;
 use self::instance::{ARGUMENTS, new_handles, new_instance};
 use self::runtime::{PLUGIN_PATH_ENV, Runtime};
