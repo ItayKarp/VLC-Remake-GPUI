@@ -19,6 +19,9 @@ covers part of the GPUI window (the "airspace" problem) does not work on its own
 1. **Backend (D1): libVLC 3.0.x** (3.0.23 today), loaded at run time and wrapped behind
    the engine's backend trait (S1.2.7). Move to libVLC 4 when it ships a stable release.
    Its GPU output callbacks remove the copies and limits listed below.
+   **On Windows**, a second backend on a pinned libVLC 4 nightly is being built beside it
+   since 2026-11-30 ("libVLC 4 backend in the app on Windows"), used when its runtime is
+   found.
 2. **Presentation (D2), macOS:** path (b). libVLC's `vmem` callbacks write NV12 straight into
    IOSurface-backed `CVPixelBuffer`s from a `CVPixelBufferPool`, and GPUI draws them with
    `surface()`.
@@ -261,8 +264,110 @@ which `Cargo.toml` now pins.
   while the window is hidden.
 - macOS and Linux: libVLC 4's OpenGL and Metal outputs, and GPUI's side of them.
 
-**Proposed change to decision 1** (not decided): move to a pinned libVLC 4 nightly on Windows
-first, behind the backend trait, instead of waiting for the stable release.
+**Proposed change to decision 1:** move to a pinned libVLC 4 nightly on Windows first, behind
+the backend trait, instead of waiting for the stable release. Decided the same day: the next
+section, which also answers the questions above about sound, late pictures, device loss, a
+second GPU and a hidden window.
+
+## libVLC 4 backend in the app on Windows (2026-11-30)
+
+**Decided:** Windows gets a second backend on the pinned libVLC 4 nightly, beside the libVLC 3
+one and behind the same trait (`src/engine/libvlc4/`). A process plays through one of them,
+chosen at the start of `main`: libVLC 4 when its runtime is found and loads, else libVLC 3.
+macOS and Linux stay on libVLC 3. The stages, the API map and what is still missing are in
+[`docs/libvlc4-migration.md`](../libvlc4-migration.md). Stage 2 is done: video and audio play
+in the app's own window, drawn by `Window::paint_shared_texture` from the video view.
+
+**Measured in the app** (same machine as the spike, release build, the video area 1238×696
+device pixels, 30 s per run unless said; "RAM" is the working set):
+
+| File | Player | Pictures shown / late / lost | CPU | Private | RAM |
+|---|---|---|---|---|---|
+| 2160p60 HEVC 10-bit (synthetic) | App, libVLC 3, 6 threads | — | 2.35–2.40 | 1,429–1,461 MB | 1,150 MB |
+| Same | **App, libVLC 4** | 1,790 / 0 / 0 | 0.40–0.43 | 1,111 MB | 382 MB |
+| Same, 15 s | Spike, libVLC 4, run again today | 911 / 64 / 0 | 0.38 | 1,100 MB | 361 MB |
+| 8K HEVC (`size-4320p-hevc.mkv`), 7 s | **App, libVLC 4** | 184 / 1 / 1 | 0.33–0.55 | 2,563 MB | 1,044 MB |
+| 64×36 H.264 (what the app itself holds) | App, libVLC 4 | 171 / 0 / 0 | 0.33–0.41 | 171–183 MB | 155 MB |
+
+- **The spike's memory figures above are not private bytes.** Run again today, the spike holds
+  1,100 MB private and 361 MB in RAM for the 2160p60 file, where its table says 429 MB; the
+  app on libVLC 4 holds about the same, 1,111 MB and 382 MB. The difference between the two
+  columns is memory that is committed but not in RAM. Decoder surfaces would be a candidate
+  (some 37 of 25 MB each would account for it); that was not verified. So against libVLC 3 the RAM in use falls to a third
+  and the CPU to a sixth, but the private bytes only by a quarter.
+- **Formats:** 146 of 147 corpus files play in the app on libVLC 4 (JPEG XL does not), with
+  sound counted for the first time ([`docs/format-support-windows.md`](../format-support-windows.md)).
+
+**The spike's open questions**
+
+- **Sound plays.** libVLC counts audio buffers played for every corpus file with an audio
+  track. For four files the peak meter of the app's own Windows audio session was read ten
+  times a second: above zero in 44 of 45 samples once the session existed for
+  `av-h264-truehd.mkv`, 45 of 45 for `audio-truehd.thd`, 44 of 45 for an AAC file, and 0 of 35
+  for the file without an audio track. `too low audio sample frequency (0)` is printed once
+  per TrueHD file, between the MLP packetizer's creation and its first parsed header
+  (`MLP channels: 6 samplerate: 48000`); the output then opens at 48 kHz. So libVLC asks for an
+  output before it knows the rate, and nothing is lost by it. Nobody listened, and the 4K
+  film itself was not played again.
+- **Late pictures were libVLC's timers, and are gone.** libVLC counts a picture late when
+  rendering it ends after its time, by any amount: of 25 late pictures in one run, its log
+  put 21 at 0 ms, 3 at 1 ms and 1 at 2 ms. Its video thread sleeps until a picture is due,
+  less the expected rendering time and 4 ms; libVLC asks Windows for 5 ms timers
+  (`timeBeginPeriod(max(5, minimum))`), so the thread can wake too late. In the app, three
+  runs showed 72 of 1,466, 25 of 1,163 and 92 of 1,776 pictures late (4.9%, 2.1%, 5.2%). With
+  1 ms timers asked for while media plays (`fine_timer.rs`): 0 of 1,790, three times.
+  No picture was lost before or after, so the shown rate was the source's all along.
+- **The wait for the GPU moved off libVLC's video thread.** The spike blocked `swap` on an
+  event query. The backend marks the query and returns; a presenter thread waits for it and
+  hands the picture to the window, and libVLC goes on in a ring of four textures. The wait is
+  1.1 to 1.5 ms on average (polled every 0.2 ms); in most runs one picture waited the 50 ms
+  limit, and which one was not looked for. libVLC's own output logs `using GPU render fence`,
+  so it may already wait for its drawing before `swap`; whether the query is still needed was
+  not tested.
+- **Device loss** is detected (`GetDeviceRemovedReason` at every picture) and recovered from
+  by replacing the media player: libVLC takes the device when a video output opens and keeps
+  that output for as long as the player lives, so reopening the media alone kept the old
+  device. The worker makes a new player on a new device, tells it the speed, volume and mute,
+  and reopens the media where it was, hidden from the UI. **Tested with a pretended loss
+  only** (code, since removed, that reported one at picture 240): the second `setup` callback
+  handed libVLC another device context 56 ms later, and 308 pictures and 288 audio buffers
+  followed.
+- **A graphics driver restart is survived without that recovery.** Windows' own shortcut
+  (Win+Ctrl+Shift+B) was sent twice while a 1080p60 file played in the app. Both times the
+  video stalled and went on by itself, on the same device: libVLC lost 222 pictures (about
+  3.7 s) the first time and 54 the second, reloaded its decoder, and showed 731 and 898
+  pictures over the 16 s; the sound never stopped (816 audio buffers both times); the app's
+  window showed the right picture afterwards. `GetDeviceRemovedReason` never reported a
+  removal, so the recovery above did not run. **A removal proper is still untested**: forcing
+  one needs administrator rights (`dxcap -forcetdr` from Windows' Graphics Tools, or disabling
+  the adapter), which the test session did not have.
+- **A second GPU** was not tested: this machine has one adapter. Both devices take the first
+  adapter a Direct3D 11 device can be created on, GPUI's rule copied. If they ever differ,
+  GPUI can't open the texture and leaves the picture's place empty; GPUI saying which adapter
+  it uses would close that.
+- **A hidden window** takes no pictures (the view refuses them, as before); the backend then
+  marks no query and hands nothing over. libVLC goes on decoding and rendering into its
+  textures; what that costs was not measured.
+
+**What it takes, beyond the spike's list**
+
+- **One libVLC per process.** The two versions' libraries carry the same names, and Windows
+  binds a library's imports to a loaded module of that name. In a libVLC 4 process the parts
+  that still call libVLC 3 report that they are unavailable: the seek preview, thumbnails,
+  tags, queue lengths, the waveform and the test tone, until their stages land.
+- **libVLC 4 keeps its video output open** when the player stops and from one media to the
+  next, at the size last reported. The backend takes the picture off the screen itself, and
+  keeps back pictures that still have the shape of the video before.
+- **Reporting a render size waits for libVLC's video thread.** It is done on the worker
+  thread only. Done from the window's thread, under a lock the `swap` callback also took, it
+  froze the app on the first software-decoded file of the corpus.
+- **GPU memory:** the ring is four textures of the render size (133 MB each at 8K before the
+  smaller size is reported), and GPUI keeps up to eight shared textures it has drawn.
+
+**Still not answered:** tone-mapping quality, HDR passed through, Dolby Vision; why libVLC
+describes the corpus's synthetic HDR files as BT.709; what the committed memory is; a device
+removed for good (a driver restart is survived); a second GPU; machines without Direct3D 11 (the backend then fails to start, and
+nothing in the process falls back); macOS and Linux.
 
 ## Decoding threads on Windows with libVLC 3 (2026-11-30)
 
