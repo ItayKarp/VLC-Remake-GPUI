@@ -38,9 +38,20 @@ pub struct Output {
     size: Arc<RenderSize>,
     screen: Arc<Screen>,
     presenter: Presenter,
-    /// Tells the worker the device is lost, once per device.
-    on_loss: Box<dyn Fn() + Send + Sync>,
+    /// Tells the worker what it must act on.
+    notify: Arc<dyn Fn(Notice) + Send + Sync>,
+    /// Whether the worker was told of the device's loss; once per device.
     loss_told: AtomicBool,
+}
+
+/// What the output asks the worker thread to act on. It is sent from libVLC's threads and from
+/// the window's, which must not call libVLC themselves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// The Direct3D device was lost: [`Output::renew_device`] and reopen the media.
+    DeviceLost,
+    /// A render size is due: [`Output::report_size`].
+    SizeDue,
 }
 
 /// What a picture's holders keep: the texture, so the ring won't draw into it, and the way to
@@ -57,20 +68,22 @@ impl PictureSource for Held {
 }
 
 impl Output {
-    /// An output with a device of its own, showing through `sink` and calling `on_loss` when
-    /// that device is lost.
+    /// An output with a device of its own, showing through `sink` and telling the worker what
+    /// to act on through `notify`.
     pub fn new(
         sink: Arc<dyn TextureSink>,
-        on_loss: impl Fn() + Send + Sync + 'static,
+        notify: impl Fn(Notice) + Send + Sync + 'static,
     ) -> Result<Arc<Self>> {
         let screen = Arc::new(Screen::new(sink));
+        let notify: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(notify);
+        let size_due = notify.clone();
         Ok(Arc::new(Self {
             device: Mutex::new(Arc::new(Device::new()?)),
             ring: Mutex::default(),
-            size: Arc::default(),
+            size: Arc::new(RenderSize::new(move || size_due(Notice::SizeDue))),
             presenter: Presenter::start(screen.clone())?,
             screen,
-            on_loss: Box::new(on_loss),
+            notify,
             loss_told: AtomicBool::new(false),
         }))
     }
@@ -104,6 +117,13 @@ impl Output {
     /// The video playing is `video` large.
     pub fn set_video(&self, video: VideoSize) {
         self.size.set_video(video);
+        self.report_size();
+    }
+
+    /// Tells libVLC the size to render at, if one is due. May wait for libVLC's video thread:
+    /// the worker thread calls it, nobody else.
+    pub fn report_size(&self) {
+        self.size.report(Instant::now());
     }
 
     /// Another media starts: its video's size is not known yet.
@@ -166,7 +186,7 @@ impl Output {
         let device = self.device();
         if device.is_lost() {
             if !self.loss_told.swap(true, Ordering::Relaxed) {
-                (self.on_loss)();
+                (self.notify)(Notice::DeviceLost);
             }
             return;
         }

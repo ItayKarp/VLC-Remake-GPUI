@@ -9,9 +9,14 @@
 //! libVLC keeps its video output open from one media to the next, at the size last reported.
 //! Until the next video's size is known and reported, its pictures have the shape of the video
 //! before, with bars inside: [`RenderSize::fits`] says which pictures to keep off the screen.
+//!
+//! Reporting a size waits inside libVLC until its video thread has finished the picture it is
+//! rendering. So only the worker thread reports ([`RenderSize::report`]), never the window's
+//! thread, and the lock held meanwhile is one libVLC's video thread never takes: its callbacks
+//! read the state under another.
 
 use std::ffi::c_void;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::types::ReportSize;
@@ -28,9 +33,14 @@ const HOLD: Duration = Duration::from_millis(300);
 const SHAPE_TOLERANCE: f64 = 0.02;
 
 /// What decides the render size, and libVLC's callback to report it with.
-#[derive(Default)]
 pub struct RenderSize {
     state: Mutex<State>,
+    /// libVLC's callback and its opaque pointer (kept as an address, to be `Send`), locked for
+    /// as long as it is being called: libVLC wants the calls serialized, and the callback is
+    /// valid until libVLC sets another.
+    reporter: Mutex<Option<(ReportSize, usize)>>,
+    /// Asks the worker thread to call [`Self::report`].
+    ask: Box<dyn Fn() + Send + Sync>,
 }
 
 #[derive(Default)]
@@ -41,30 +51,33 @@ struct State {
     unknown_since: Option<Instant>,
     /// The size the window last showed the picture at, in device pixels.
     shown: Option<(u32, u32)>,
-    /// The size last reported to the open window.
+    /// The size the open window was last told for the video playing.
     reported: Option<(u32, u32)>,
     /// A size the picture should be rendered at, and since when.
     settling: Option<((u32, u32), Instant)>,
-    /// libVLC's callback and its opaque pointer, kept as an address so the state is `Send`.
-    to: Option<(ReportSize, usize)>,
 }
 
 impl RenderSize {
+    /// A render size that calls `ask`, from any thread, when there is a size to report.
+    pub fn new(ask: impl Fn() + Send + Sync + 'static) -> Self {
+        Self { state: Mutex::default(), reporter: Mutex::default(), ask: Box::new(ask) }
+    }
+
     /// libVLC opened a window with this size reporter, or closed it (`None`). The reporter and
     /// `opaque` must stay valid until the next call; libVLC promises that.
     pub fn set_reporter(&self, reporter: Option<ReportSize>, opaque: *mut c_void) {
-        let mut state = self.state();
-        state.to = reporter.map(|reporter| (reporter, opaque as usize));
-        state.reported = None;
-        state.settle(Instant::now(), Duration::ZERO);
+        *self.reporter.lock().unwrap_or_else(PoisonError::into_inner) =
+            reporter.map(|reporter| (reporter, opaque as usize));
+        self.state().reported = None;
+        (self.ask)();
     }
 
-    /// The video playing is `video` large.
+    /// The video playing is `video` large. Follow it with [`Self::report`].
     pub fn set_video(&self, video: VideoSize) {
         let mut state = self.state();
         if state.video != Some(video) {
             state.video = Some(video);
-            state.settle(Instant::now(), Duration::ZERO);
+            state.reported = None;
         }
     }
 
@@ -90,43 +103,62 @@ impl RenderSize {
         }
     }
 
-    /// The window shows the picture `width` × `height` device pixels large at `now`.
+    /// The window shows the picture `width` × `height` device pixels large at `now`. Never
+    /// waits on libVLC: it asks the worker to report when a size is due.
     pub fn shown_at(&self, width: u32, height: u32, now: Instant) {
-        let mut state = self.state();
-        state.shown = Some((width, height));
-        state.settle(now, SETTLE);
+        let due = {
+            let mut state = self.state();
+            state.shown = Some((width, height));
+            state.due(now).is_some()
+        };
+        if due {
+            (self.ask)();
+        }
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+    /// Tells libVLC the size to render at, if one is due at `now`. May wait for libVLC's video
+    /// thread to finish a picture: call it on the worker thread only.
+    pub fn report(&self, now: Instant) {
+        let reporter = self.reporter.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((report, opaque)) = *reporter else { return };
+        let Some((width, height)) = self.state().take_due(now) else { return };
+        // SAFETY: libVLC gave this callback and pointer for exactly this call, valid until it
+        // sets another, which waits for the lock on `reporter`. That lock also serializes the
+        // calls, as libVLC asks. The state's lock is not held: libVLC's video thread takes it.
+        unsafe { report(opaque as *mut c_void, width, height) };
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl State {
-    /// Reports the size to render at once it has been wanted for `patience`.
-    fn settle(&mut self, now: Instant, patience: Duration) {
-        let (Some(video), Some((report, opaque))) = (self.video, self.to) else {
-            self.settling = None;
-            return;
-        };
-        let wanted = fitted(video, self.shown);
+    /// The size libVLC should be told at `now`, if any: the video's at once when the window
+    /// was told nothing for it yet, a shown size once it has stayed [`SETTLE`].
+    fn due(&mut self, now: Instant) -> Option<(u32, u32)> {
+        let wanted = fitted(self.video?, self.shown);
         if self.reported == Some(wanted) {
             self.settling = None;
-            return;
+            return None;
+        }
+        if self.reported.is_none() {
+            return Some(wanted);
         }
         let since = match self.settling {
             Some((size, since)) if size == wanted => since,
             _ => now,
         };
-        if now.duration_since(since) < patience {
-            self.settling = Some((wanted, since));
-            return;
-        }
-        self.settling = None;
+        self.settling = Some((wanted, since));
+        (now.duration_since(since) >= SETTLE).then_some(wanted)
+    }
+
+    /// Like [`Self::due`], and counts the size as told.
+    fn take_due(&mut self, now: Instant) -> Option<(u32, u32)> {
+        let wanted = self.due(now)?;
         self.reported = Some(wanted);
-        // SAFETY: libVLC gave this callback and pointer for exactly this call, valid until it
-        // sets another; the lock around `self` serializes the calls, as libVLC asks.
-        unsafe { report(opaque as *mut c_void, wanted.0, wanted.1) };
+        self.settling = None;
+        Some(wanted)
     }
 }
 
@@ -145,6 +177,7 @@ fn fitted(video: VideoSize, shown: Option<(u32, u32)>) -> (u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
@@ -163,10 +196,15 @@ mod tests {
         ((packed >> 32) as u32, packed as u32)
     }
 
-    fn listening(reported: &AtomicU64) -> RenderSize {
-        let size = RenderSize::default();
+    /// A render size reporting into `reported`, and how often it asked to report.
+    fn listening(reported: &AtomicU64) -> (RenderSize, Arc<AtomicU64>) {
+        let asked = Arc::new(AtomicU64::new(0));
+        let size = RenderSize::new({
+            let asked = asked.clone();
+            move || _ = asked.fetch_add(1, Ordering::Relaxed)
+        });
         size.set_reporter(Some(record), std::ptr::from_ref(reported).cast_mut().cast());
-        size
+        (size, asked)
     }
 
     #[test]
@@ -182,18 +220,22 @@ mod tests {
     #[test]
     fn the_video_size_is_reported_at_once_and_only_when_it_changes() {
         let reported = AtomicU64::new(0);
-        let size = listening(&reported);
+        let (size, _) = listening(&reported);
+        let now = Instant::now();
+        size.report(now);
         assert_eq!(last(&reported), (0, 0), "nothing is known of the video yet");
         size.set_video(UHD);
+        size.report(now);
         assert_eq!(last(&reported), (3840, 2160));
         reported.store(0, Ordering::Relaxed);
         size.set_video(UHD);
+        size.report(now);
         assert_eq!(last(&reported), (0, 0));
     }
 
     #[test]
     fn pictures_shaped_like_the_video_before_are_kept_back() {
-        let size = RenderSize::default();
+        let size = RenderSize::new(|| {});
         let start = Instant::now();
         assert!(size.fits(1920, 1080, start), "the first video's pictures are its own");
         size.forget_video(start);
@@ -205,27 +247,40 @@ mod tests {
     }
 
     #[test]
-    fn a_shown_size_is_reported_once_it_stays() {
+    fn a_shown_size_is_asked_for_and_reported_once_it_stays() {
         let reported = AtomicU64::new(0);
-        let size = listening(&reported);
+        let (size, asked) = listening(&reported);
         size.set_video(UHD);
         let start = Instant::now();
+        size.report(start);
+        let asked_before = asked.load(Ordering::Relaxed);
         size.shown_at(1920, 1080, start);
         size.shown_at(1280, 720, start + SETTLE);
+        size.report(start + SETTLE);
         assert_eq!(last(&reported), (3840, 2160), "a size that just changed waits");
+        assert_eq!(asked.load(Ordering::Relaxed), asked_before, "and nothing is asked yet");
         size.shown_at(1280, 720, start + SETTLE * 2);
+        assert_eq!(asked.load(Ordering::Relaxed), asked_before + 1);
+        assert_eq!(last(&reported), (3840, 2160), "the window's thread never reports itself");
+        size.report(start + SETTLE * 2);
         assert_eq!(last(&reported), (1280, 720));
     }
 
     #[test]
     fn a_new_window_is_told_the_size_again() {
         let reported = AtomicU64::new(0);
-        let size = listening(&reported);
+        let (size, asked) = listening(&reported);
+        let now = Instant::now();
         size.set_video(UHD);
+        size.report(now);
         reported.store(0, Ordering::Relaxed);
         size.set_reporter(None, std::ptr::null_mut());
+        size.report(now);
         assert_eq!(last(&reported), (0, 0), "a closed window is told nothing");
+        let asked_before = asked.load(Ordering::Relaxed);
         size.set_reporter(Some(record), std::ptr::from_ref(&reported).cast_mut().cast());
+        assert_eq!(asked.load(Ordering::Relaxed), asked_before + 1);
+        size.report(now);
         assert_eq!(last(&reported), (3840, 2160));
     }
 }

@@ -79,8 +79,8 @@ impl LibVlc4Backend {
         let shared = Arc::new(Shared::new(events, sender.clone()));
         let output = Output::new(video, {
             let worker = sender.clone();
-            // An error means the worker exited during shutdown; nothing is left to recover.
-            move || _ = worker.send(Message::DeviceLost)
+            // An error means the worker exited during shutdown; nothing is left to do.
+            move |notice| _ = worker.send(Message::Output(notice))
         })?;
         let handles = new_handles(&vlc, &shared, &output)?;
         let thread = thread::Builder::new()

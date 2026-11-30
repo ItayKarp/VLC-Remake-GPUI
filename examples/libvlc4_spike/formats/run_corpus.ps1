@@ -51,6 +51,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $scratch = Join-Path $env:TEMP 'rvlc-format-corpus'
+Remove-Item $scratch -Recurse -Force -ErrorAction SilentlyContinue
+$runs = 0
 $appOn3 = $App -and $LibVlc3
 $appOn4 = $App -and $LibVlc4
 $spikeOn3 = $Spike3 -and $LibVlc3
@@ -81,9 +83,11 @@ function Get-Number($result, [string]$key) {
 # Runs the app on $file with the libVLC $environment names, and answers its log and why it
 # failed ('' when it was still playing when its window was closed).
 function Start-App([string]$file, [hashtable]$environment) {
-    Remove-Item $scratch -Recurse -Force -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory $scratch | Out-Null
-    $env:RVLC_CONFIG_DIR = $scratch
+    # A run that had to be killed may still hold files of its folder, so each run gets its own.
+    $script:runs += 1
+    $config = Join-Path $scratch "run-$script:runs"
+    New-Item -ItemType Directory $config -Force | Out-Null
+    $env:RVLC_CONFIG_DIR = $config
     foreach ($name in 'RVLC_LIBVLC', 'RVLC_LIBVLC_DIR', 'RVLC_LIBVLC4_DIR') {
         Remove-Item "Env:$name" -ErrorAction SilentlyContinue
     }
@@ -93,8 +97,9 @@ function Start-App([string]$file, [hashtable]$environment) {
     $exited = $process.HasExited
     if (-not $exited) { $null = $process.CloseMainWindow() }
     $closed = Wait-OrKill $process 15000
-    $log = Get-Content (Join-Path $scratch 'logs\vlc.log') -ErrorAction SilentlyContinue
-    $session = Get-Content (Join-Path $scratch 'session.toml') -Raw -ErrorAction SilentlyContinue
+    $log = Get-Content (Join-Path $config 'logs\vlc.log') -ErrorAction SilentlyContinue
+    $session = Get-Content (Join-Path $config 'session.toml') -Raw -ErrorAction SilentlyContinue
+    Remove-Item $config -Recurse -Force -ErrorAction SilentlyContinue
     $failed = @($log | Select-String 'playback failed \((\w+)\)')
     $failure = if ($failed) { $failed[0].Matches[0].Groups[1].Value }
     elseif ($exited) { 'exited' }
