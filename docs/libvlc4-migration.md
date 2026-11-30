@@ -18,7 +18,7 @@
 | 2 | Playback core in the app: video and audio play in the window | done |
 | 3 | Transport parity | not started |
 | 4 | Audio | not started |
-| 5 | Pictures the app read from CPU memory | not started |
+| 5 | Pictures the app read from CPU memory | seek preview and thumbnails done |
 | 6 | Video filters, rotation, HDR settings | not started |
 | 7 | Visualizers | not started |
 | 8 | Hardening and shipping | not started |
@@ -39,8 +39,9 @@ the choice is made once, first thing in `main` (`engine::prepare_environment`,
   debugging until stage 3 brings the settings' options over.
 
 **In a libVLC 4 process, everything that still needs libVLC 3 is unavailable**, through the
-fallbacks those parts already have for a missing libVLC: the seek preview, library thumbnails,
-tags and covers, queue lengths, the waveform seek bar and the test tone. And the commands
+fallbacks those parts already have for a missing libVLC: tags and covers, queue lengths, the
+waveform seek bar and the test tone. (The seek preview and library thumbnails have a libVLC 4
+grabber, below.) And the commands
 stages 3 to 7 cover are accepted and not carried out: delays, added subtitle and audio files,
 audio devices and effects, the equalizer, filters, HDR modes and visualizers. Snapshots say
 the picture can't be read back.
@@ -151,9 +152,29 @@ normalizer, the test tone (a second player on the same instance, as today), cork
 - *Snapshots (S8.4):* copy the texture on screen to a staging texture on the backend's device,
   map it, and hand the BGRA bytes to `video/still.rs`. It stays the frame on screen, with
   libVLC's subtitles and tone mapping in it.
-- *Seek preview and thumbnails:* `libvlc_parser_task_new_thumbnail` (size, crop, seek time,
-  fast or precise, raw pixels out) behind `PreviewDecoder` and `FrameGrabber`. No second player
-  stays open (800 MB at 4K today).
+- *Seek preview and thumbnails:* **done** (`engine/libvlc4/thumbnail.rs`, a `FrameGrabber`
+  that `engine::thumbnail::grabber` picks in a libVLC 4 process).
+  - Single pictures come from `libvlc_parser_task_new_thumbnail` (size, seek time, fast or
+    precise, RGBA out). It decodes on the CPU and opens the file for every picture: 0.1 s a
+    picture at 1080p, 0.5 s on 2.5 cores for a 4K film. Its `hw_dec` flag changed neither.
+  - What was found about it in the pinned nightly: requests made at once don't run faster
+    (1.4 to 2 pictures a second whether 1, 4 or 8 are in flight, with any
+    `max_thumbnailer_threads`), and a media option on the request (`:avcodec-threads=1` was
+    tried) makes the thumbnailer ignore the seek and answer with the file's first picture.
+  - So the many pictures of a preview strip come from a second, muted player that stays open
+    on the file and decodes on the GPU (`scrub.rs`), read back from its shared texture
+    (`readback.rs`). A fast seek takes 0.08 s but lands on a keyframe after the time, up to
+    more than a keyframe distance late, so only strips with 10 s of slack use it (a film's);
+    the rest use precise seeks, 0.2 to 0.3 s. A playing player drops the frame when decoding
+    up to it runs late (4K at 60 frames a second beside the main player): the parser then
+    makes that picture, and all of them after two misses in a row. A paused player with no
+    audio often showed nothing after a seek, and smaller `file-caching` made jumps slower or
+    pictureless.
+  - Measured in the app with the main player on the same file: a 4K HDR10 film's 240
+    pictures in 20 s on 0.5 cores (the parser alone: 124 s on 2.5), holding 970 MB of RAM and
+    1,880 MB of video memory meanwhile, 460 MB and 1,095 MB after; a 70 s 1080p60 clip's 140
+    exact pictures in 13 s (parser); a 40 s 4K60 clip's 81 in 45 s (the player missed, the
+    parser made them).
 - *Tags, covers and queue lengths:* `libvlc_parser_task_new_parse` behind `tags` and `lengths`;
   covers from `on_attachments_added`.
 - *Waveform:* the nightly still has `sout` and `smem`; port the option string, or decode

@@ -4,12 +4,25 @@
 //! libVLC 4's thumbnail request opens the file again for every picture and decodes on the
 //! CPU: half a second and two to three processor cores a picture for a 4K film, and requests
 //! run one after another however many are made at once. A player opens the file once, decodes
-//! on the GPU and renders small, so a jump costs about 0.15 s and hardly any CPU; the decoded
+//! on the GPU and renders small, so a jump costs 0.1 to 0.3 s and hardly any CPU; the decoded
 //! frames live in video memory, as the main player's do.
 //!
 //! The player plays (silently, with no audio decoded) and is jumped with a seek. A picture
 //! from before the jump may still arrive just after the seek completes, so the one taken is
 //! the second after it. It is read back from its texture ([`Reader`]).
+//!
+//! - A jump is a precise seek: the frame asked for, after the decoding from the keyframe
+//!   before it, on the GPU.
+//! - Pictures with [`LATE_SLACK`] to spare (a film's) are jumped to with a fast seek, in half
+//!   the time. In the pinned nightly a fast seek lands on a keyframe after the time asked, up
+//!   to more than a keyframe distance late (5 s in a file with keyframes 4 s apart), and the
+//!   player doesn't say where it landed in time to label the picture; that only does for
+//!   pictures far apart.
+//!
+//! A player can miss a picture: when decoding up to it takes longer than it plays (4K at 60
+//! frames a second beside the main player), libVLC drops the frames as late. The caller then
+//! gets no picture and makes it another way. A paused player would not drop frames, but in
+//! the pinned nightly one with no audio often shows nothing at all after a seek.
 
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -31,10 +44,15 @@ use crate::engine::video::{SharedPicture, TextureSink};
 
 /// How long a seek may take to complete before the pictures after it are taken anyway.
 const SEEK_TIMEOUT: Duration = Duration::from_secs(2);
-/// How long the pictures after a jump may take; opening the file is in it for the first.
-const PICTURE_TIMEOUT: Duration = Duration::from_secs(4);
+/// How long the pictures after opening the file may take.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(4);
+/// How long the pictures after a completed jump may take.
+const JUMP_TIMEOUT: Duration = Duration::from_secs(2);
 /// Which picture after a completed jump is taken: the first may be one from before it.
 const TAKEN: u64 = 2;
+/// From this much slack, jumps are fast seeks: they land up to a keyframe distance and a
+/// second late, and keyframes are seldom more than ten seconds apart.
+const LATE_SLACK: Duration = Duration::from_secs(10);
 /// How often the player's events are looked at while waiting for a seek.
 const POLL: Duration = Duration::from_millis(1);
 /// How long a wait for pictures goes on before the player's events are looked at again.
@@ -54,8 +72,8 @@ pub struct Scrubber {
 }
 
 impl Scrubber {
-    /// A player for the video at `path`, grabbing as `settings` say. The file is opened by the
-    /// first picture asked for.
+    /// A player for the video at `path`, grabbing as `settings` say. The file is opened by
+    /// the first picture asked for.
     pub fn open(path: &Path, settings: GrabSettings) -> Result<Self> {
         let reader = Reader::new()?;
         let (sender, events) = backend::channel();
@@ -63,31 +81,37 @@ impl Scrubber {
         let mut backend = Box::new(LibVlc4Backend::new(sender, caught.clone())?);
         backend.set_mute(true);
         backend.set_media_options(&MediaOptions {
-            precise_seeks: !settings.keyframes,
+            precise_seeks: settings.slack < LATE_SLACK,
             audio: false,
             subtitles: SubtitleLoading::default(),
             ..MediaOptions::default()
         });
         let media = Media::File(path.to_path_buf());
         let generation = Generation::default();
-        Ok(Self { backend: Some(backend), events, caught, reader, media, generation, over: true })
+        let backend = Some(backend);
+        Ok(Self { backend, events, caught, reader, media, generation, over: true })
     }
 
     /// The picture at `at`, if the player shows one in time.
     pub fn picture_at(&mut self, at: Duration) -> Option<Frame> {
         self.note_events();
-        let before = if self.over { self.start(at) } else { self.jump(at) };
-        let picture = self.wait_for(before + TAKEN)?;
+        let jumped = !self.over;
+        let mut picture = if jumped { self.jump(at) } else { self.start(at) };
+        if picture.is_none() && jumped && self.over {
+            // The player ended under the jump: one that has read to the file's end answers a
+            // seek that way. Opened again at the time, it plays from there.
+            picture = self.start(at);
+        }
         self.reader
-            .read(&picture)
+            .read(&picture?)
             .inspect_err(|error| tracing::warn!("libvlc4: couldn't read a picture back: {error:#}"))
             .ok()
     }
 
     /// The newest picture once `count` were caught. `None` when the player ends or fails
-    /// first (a file that can't be played says so at once), or after [`PICTURE_TIMEOUT`].
-    fn wait_for(&mut self, count: u64) -> Option<SharedPicture> {
-        let deadline = Instant::now() + PICTURE_TIMEOUT;
+    /// first (a file that can't be played says so at once), or after `timeout`.
+    fn wait_for(&mut self, count: u64, timeout: Duration) -> Option<SharedPicture> {
+        let deadline = Instant::now() + timeout;
         loop {
             if let Some(picture) = self.caught.after(count, WAIT) {
                 return Some(picture);
@@ -99,30 +123,28 @@ impl Scrubber {
         }
     }
 
-    /// Opens the media playing from `at`; the pictures caught so far.
-    fn start(&mut self, at: Duration) -> u64 {
+    /// Opens the media playing from `at` and takes the picture there.
+    fn start(&mut self, at: Duration) -> Option<SharedPicture> {
         self.generation = self.generation.next();
         self.over = false;
         let (media, generation) = (self.media.clone(), self.generation);
+        let before = self.caught.count();
         if let Some(backend) = &mut self.backend {
             backend.open(&media, Start { at, paused: false }, generation);
         }
-        self.caught.count()
+        self.wait_for(before + TAKEN, OPEN_TIMEOUT)
     }
 
-    /// Seeks to `at` and waits for the seek to complete; the pictures caught by then.
-    fn jump(&mut self, at: Duration) -> u64 {
+    /// Seeks to `at`, waits for the seek to complete, and takes the picture after it.
+    fn jump(&mut self, at: Duration) -> Option<SharedPicture> {
         if let Some(backend) = &mut self.backend {
             backend.seek(BackendSeek::Time(at));
         }
         let deadline = Instant::now() + SEEK_TIMEOUT;
-        while Instant::now() < deadline && !self.note_events() {
-            if self.over {
-                return self.start(at);
-            }
+        while Instant::now() < deadline && !self.note_events() && !self.over {
             std::thread::sleep(POLL);
         }
-        self.caught.count()
+        self.wait_for(self.caught.count() + TAKEN, JUMP_TIMEOUT)
     }
 
     /// Takes the player's events so far: whether a seek completed among them. An end or an

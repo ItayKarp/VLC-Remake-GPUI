@@ -140,7 +140,7 @@ fn make(
     report: impl FnMut(&Strip),
     cached: Option<&Path>,
 ) -> Option<StripEvent> {
-    let settings = GrabSettings { bounds: (MAX_WIDTH, MAX_HEIGHT), keyframes: plan.keyframes };
+    let settings = GrabSettings { bounds: (MAX_WIDTH, MAX_HEIGHT), slack: plan.slack };
     let mut grabber = thumbnail::grabber(settings);
     let started = Instant::now();
     match build::build(path, plan, grabber.as_mut(), cancelled, report) {

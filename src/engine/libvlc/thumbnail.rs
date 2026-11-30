@@ -137,7 +137,7 @@ impl Grabber {
             }
         }
         let (vmem, callback) = (Some(vmem), Some(callback));
-        let keyframes = settings.keyframes;
+        let keyframes = settings.keyframes();
         Ok(Self { vlc, instance, player, sink, signals, keyframes, vmem, callback })
     }
 
@@ -230,7 +230,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::engine::thumbnail::{MAX_HEIGHT, MAX_WIDTH};
+    use crate::engine::thumbnail::{KEYFRAME_SLACK, MAX_HEIGHT, MAX_WIDTH};
 
     #[test]
     #[ignore = "needs libVLC and the S1.1 test media (see `libvlc/tests.rs`)"]
@@ -262,7 +262,7 @@ mod tests {
         let media = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/spike-media");
         let video = media.join("1080p60-h264.mp4");
         let mut grabber =
-            LibVlcThumbnails::new(GrabSettings { bounds: (480, 270), keyframes: true });
+            LibVlcThumbnails::new(GrabSettings { bounds: (480, 270), slack: KEYFRAME_SLACK });
         let mut pictures = Vec::new();
         for secs in [10, 40] {
             let Grab::Frame(frame) = grabber.grab(&video, Duration::from_secs(secs)) else {

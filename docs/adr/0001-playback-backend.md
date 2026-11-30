@@ -421,6 +421,16 @@ the 4K film costs libVLC about 0.47 s, an exact one about 0.8 s. A first version
 strip on the first hover and kept the decoder for the gaps; with both running it committed
 3,100 MB, so the decoder went and the strip starts at once.
 
+**On libVLC 4 the strip is made on the GPU.** A process that plays through libVLC 4 can't use
+the libVLC 3 grabber, so it has its own (`engine/libvlc4/thumbnail.rs`,
+`docs/libvlc4-migration.md` stage 5): single pictures from libVLC 4's thumbnail request, and a
+film's strip from a second muted player that stays open on the file, decodes on the GPU and
+is seeked from picture to picture. The film's 240 pictures take 20 s on half a processor core
+(119 s on libVLC 3; 124 s on 2.5 cores with libVLC 4's thumbnail request alone), with no late
+or lost pictures in the main player. While it runs the app holds 970 MB of RAM and 1,880 MB of
+video memory; afterwards 460 MB and 1,095 MB. The pictures are tone-mapped by libVLC, so an
+HDR film's previews have its colours, which the libVLC 3 strip's don't.
+
 **Not done**
 - **The GPU decoder through a media option.** `:avcodec-hw=d3d11va` on the media wins over the
   player's `none`, and libVLC then decodes on the GPU and copies each picture back: 612 MB

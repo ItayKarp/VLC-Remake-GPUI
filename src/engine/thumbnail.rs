@@ -51,15 +51,27 @@ pub trait FrameGrabber: Send {
 pub struct GrabSettings {
     /// The largest picture, width and height.
     pub bounds: (u32, u32),
-    /// Take the keyframe before the asked time instead of decoding up to that time: much
-    /// faster, and up to the file's keyframe distance early (seconds).
-    pub keyframes: bool,
+    /// How far from the asked time a picture may be, when that makes it quicker to grab: a
+    /// grabber may then take a keyframe near the time instead of decoding up to the time.
+    pub slack: Duration,
+}
+
+/// From this much slack, a keyframe before the asked time will do: keyframes are seldom
+/// further apart than twice this.
+pub const KEYFRAME_SLACK: Duration = Duration::from_millis(2500);
+
+impl GrabSettings {
+    /// Whether the keyframe before the asked time may be taken in place of the frame at it:
+    /// much faster, and up to the file's keyframe distance early.
+    pub fn keyframes(&self) -> bool {
+        self.slack >= KEYFRAME_SLACK
+    }
 }
 
 impl Default for GrabSettings {
     /// The library's thumbnails: the picture at the asked time, to fit a grid tile.
     fn default() -> Self {
-        Self { bounds: (MAX_WIDTH, MAX_HEIGHT), keyframes: false }
+        Self { bounds: (MAX_WIDTH, MAX_HEIGHT), slack: Duration::ZERO }
     }
 }
 
