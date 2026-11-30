@@ -331,7 +331,16 @@ device pixels, 30 s per run unless said; "RAM" is the working set):
   and reopens the media where it was, hidden from the UI. **Tested with a pretended loss
   only** (code, since removed, that reported one at picture 240): the second `setup` callback
   handed libVLC another device context 56 ms later, and 308 pictures and 288 audio buffers
-  followed. A real loss (a driver reset) was not forced: it blanks every app's display.
+  followed.
+- **A graphics driver restart is survived without that recovery.** Windows' own shortcut
+  (Win+Ctrl+Shift+B) was sent twice while a 1080p60 file played in the app. Both times the
+  video stalled and went on by itself, on the same device: libVLC lost 222 pictures (about
+  3.7 s) the first time and 54 the second, reloaded its decoder, and showed 731 and 898
+  pictures over the 16 s; the sound never stopped (816 audio buffers both times); the app's
+  window showed the right picture afterwards. `GetDeviceRemovedReason` never reported a
+  removal, so the recovery above did not run. **A removal proper is still untested**: forcing
+  one needs administrator rights (`dxcap -forcetdr` from Windows' Graphics Tools, or disabling
+  the adapter), which the test session did not have.
 - **A second GPU** was not tested: this machine has one adapter. Both devices take the first
   adapter a Direct3D 11 device can be created on, GPUI's rule copied. If they ever differ,
   GPUI can't open the texture and leaves the picture's place empty; GPUI saying which adapter
@@ -356,8 +365,8 @@ device pixels, 30 s per run unless said; "RAM" is the working set):
   smaller size is reported), and GPUI keeps up to eight shared textures it has drawn.
 
 **Still not answered:** tone-mapping quality, HDR passed through, Dolby Vision; why libVLC
-describes the corpus's synthetic HDR files as BT.709; what the committed memory is; a real
-device loss; a second GPU; machines without Direct3D 11 (the backend then fails to start, and
+describes the corpus's synthetic HDR files as BT.709; what the committed memory is; a device
+removed for good (a driver restart is survived); a second GPU; machines without Direct3D 11 (the backend then fails to start, and
 nothing in the process falls back); macOS and Linux.
 
 ## Decoding threads on Windows with libVLC 3 (2026-11-30)
