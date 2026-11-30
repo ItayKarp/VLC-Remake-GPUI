@@ -12,6 +12,7 @@ use super::api::{Instance, LibVlc, Media, MediaPlayer};
 use super::events::Shared;
 use super::fine_timer::FineTimer;
 use super::output::{Notice, Output};
+use super::recover::PlayerSettings;
 use super::types::MediaStats;
 use crate::app::media::Media as Source;
 use crate::engine::backend::{BackendEvent, Command};
@@ -88,6 +89,8 @@ pub struct Worker {
     pub(super) had_tracks: bool,
     /// Fine Windows timers, held from a media's start to its stop.
     pub(super) fine_timer: Option<FineTimer>,
+    /// The speed, volume and mute the media player was told.
+    pub(super) settings: PlayerSettings,
 }
 
 impl Worker {
@@ -109,6 +112,7 @@ impl Worker {
             media_options: MediaOptions::default(),
             had_tracks: false,
             fine_timer: None,
+            settings: PlayerSettings::default(),
         }
     }
 

@@ -7,8 +7,7 @@ use std::time::Duration;
 
 use super::api::Media;
 use super::worker::{Refresh, Worker};
-use crate::engine::backend::{BackendEvent, Command};
-use crate::engine::state::{ErrorKind, PlaybackState};
+use crate::engine::backend::Command;
 use crate::engine::tracks::{TrackId, TrackKind};
 use crate::engine::values::{BackendSeek, Start, StepDirection};
 
@@ -38,19 +37,18 @@ impl Worker {
                 Command::FrameStep(StepDirection::Backward) => {
                     (api.libvlc_media_player_previous_frame)(player);
                 }
-                Command::SetRate(rate) => {
-                    _ = (api.libvlc_media_player_set_rate)(player, rate.get());
-                }
+                Command::SetRate(rate) => self.settings.rate = Some(rate.get()),
                 Command::SetVolume(volume) => {
-                    let level = (volume.get() * FULL_VOLUME).round() as c_int;
-                    _ = (api.libvlc_audio_set_volume)(player, level);
+                    self.settings.volume = Some((volume.get() * FULL_VOLUME).round() as c_int);
                 }
-                Command::SetMute(muted) => (api.libvlc_audio_set_mute)(player, c_int::from(muted)),
+                Command::SetMute(muted) => self.settings.muted = Some(muted),
                 Command::SelectTrack(kind, track) => self.select_track(kind, track),
                 Command::SetMediaOptions(options) => self.media_options = options,
                 _ => {}
             }
         }
+        // The speed, volume and mute are kept, for a media player made later (`recover.rs`).
+        self.apply_settings();
     }
 
     /// Resumes paused media, or starts stopped or ended media again; ignored with nothing open.
@@ -132,30 +130,6 @@ impl Worker {
         let Ok(option) = CString::new(option) else { return };
         // SAFETY: the media is live and the option is NUL-terminated.
         unsafe { (self.vlc.api.libvlc_media_add_option)(media, option.as_ptr()) };
-    }
-
-    /// The Direct3D device was lost: stops, makes a new one, and plays on from where the
-    /// media was, without the player seeing the stop.
-    pub(super) fn recover_device(&mut self) {
-        tracing::warn!("libvlc4: the Direct3D device was lost; making a new one");
-        let at = Duration::from_micros(self.shared.position.load(Ordering::Relaxed).max(0) as u64);
-        let resume = self.shared.is_live().then(|| self.source.clone()).flatten();
-        let paused = self.shared.paused.load(Ordering::Relaxed);
-        self.shared.reopening.store(resume.is_some(), Ordering::Relaxed);
-        self.stop_and_wait();
-        match (self.output.renew_device(), resume) {
-            (Ok(()), Some(source)) => {
-                self.open(source, Start { at, paused }, self.shared.generation());
-            }
-            (Ok(()), None) => {}
-            (Err(error), _) => self.give_up_on_device(&error),
-        }
-    }
-
-    fn give_up_on_device(&self, error: &anyhow::Error) {
-        tracing::error!("libvlc4: no new Direct3D device: {error:#}");
-        self.shared.reopening.store(false, Ordering::Relaxed);
-        self.shared.send(BackendEvent::State(PlaybackState::Error(ErrorKind::OpenFailed)));
     }
 }
 

@@ -25,6 +25,7 @@ mod fine_timer;
 mod output;
 mod presenter;
 mod query;
+mod recover;
 mod render_size;
 mod ring;
 pub mod runtime;
@@ -39,7 +40,7 @@ use std::thread::{self, JoinHandle};
 
 use anyhow::{Context as _, Result, bail};
 
-use self::api::{Instance, LibVlc};
+use self::api::{Instance, LibVlc, MediaPlayer};
 use self::events::{CALLBACKS, Shared};
 use self::output::Output;
 use self::worker::{Handles, Message, Worker};
@@ -120,26 +121,38 @@ impl Drop for LibVlc4Backend {
 /// through `output`. Both must outlive the player: the worker keeps them.
 fn new_handles(vlc: &LibVlc, shared: &Arc<Shared>, output: &Arc<Output>) -> Result<Handles> {
     let instance = new_instance(vlc)?;
+    match new_player(vlc, instance, shared, output) {
+        Ok(player) => Ok(Handles { instance, player }),
+        Err(error) => {
+            // SAFETY: the instance is live and released once.
+            unsafe { (vlc.api.libvlc_release)(instance) };
+            Err(error)
+        }
+    }
+}
+
+/// A new media player on `instance` that reports to `shared` and renders through `output`.
+/// Both must outlive the player.
+fn new_player(
+    vlc: &LibVlc,
+    instance: *mut Instance,
+    shared: &Arc<Shared>,
+    output: &Arc<Output>,
+) -> Result<*mut MediaPlayer> {
     let opaque = Arc::as_ptr(shared).cast_mut().cast();
     // SAFETY: the instance is live; the callback table is static, and `shared` outlives the
     // player.
     let player =
         unsafe { (vlc.api.libvlc_media_player_new)(instance, &raw const CALLBACKS, opaque) };
     if player.is_null() {
-        let error = vlc.last_error();
-        // SAFETY: the instance is live and released once.
-        unsafe { (vlc.api.libvlc_release)(instance) };
-        bail!("libvlc_media_player_new: {error}");
+        bail!("libvlc_media_player_new: {}", vlc.last_error());
     }
     if let Err(error) = output.attach(vlc, player) {
-        // SAFETY: both are live and released once; nothing plays yet.
-        unsafe {
-            (vlc.api.libvlc_media_player_release)(player);
-            (vlc.api.libvlc_release)(instance);
-        }
+        // SAFETY: the player is live and released once; nothing plays yet.
+        unsafe { (vlc.api.libvlc_media_player_release)(player) };
         return Err(error);
     }
-    Ok(Handles { instance, player })
+    Ok(player)
 }
 
 /// A new libVLC instance started with [`ARGUMENTS`] and those of [`ARGUMENTS_ENV`].
