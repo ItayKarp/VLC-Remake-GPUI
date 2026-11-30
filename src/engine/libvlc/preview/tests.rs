@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use super::LibVlcPreview;
 use crate::app::media::Media;
+use crate::engine::preview::flow::IDLE_TIMEOUT;
 use crate::engine::preview::{self, PreviewDecoder, PreviewEvent, PreviewReceiver, PreviewRequest};
 
 /// How long an answer may take.
@@ -91,4 +92,23 @@ fn a_picture_shows_its_time_whatever_was_asked_before() {
         // Within a frame or two of the direct picture, never a stale one from before.
         assert!(near * 4 < far, "after {before} s, the 7 s picture is off");
     }
+}
+
+#[test]
+#[ignore = "needs libVLC and the S1.1 test media; waits for the idle timeout"]
+fn a_decoder_that_slept_answers_the_next_request() {
+    let (mut decoder, mut receiver) = decoder("1080p60-h264.mp4");
+    let mut ask = |id, secs| {
+        decoder.request(PreviewRequest { id, time: Duration::from_secs(secs) });
+        let event = answer(&mut receiver);
+        assert_eq!(event.id, id);
+        event.image.expect("a picture").bgra
+    };
+    let (start, before) = (ask(1, 0), ask(2, 2));
+    thread::sleep(IDLE_TIMEOUT + Duration::from_secs(2));
+    let started = Instant::now();
+    let woken = ask(3, 7);
+    eprintln!("the picture after sleeping took {:?}", started.elapsed());
+    assert_ne!(woken, before, "the picture from before sleeping was shown again");
+    assert_ne!(woken, start, "the media's first picture answered the request");
 }

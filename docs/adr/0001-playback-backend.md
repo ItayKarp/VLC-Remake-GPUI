@@ -294,6 +294,14 @@ the app, the 4K film went from 1,780 MB to 1,475 MB playing, and from 3,050 MB t
 with the seek preview open. A slow computer with many cores may want more threads for 4K HEVC;
 this computer plays both files on 2, which holds 1,248 MB.
 
+**Also done: the idle seek preview sleeps.** Its decoder stayed open for as long as the media
+played, paused but holding its decoded pictures. Now, 15 seconds after its last picture, the
+preview player is stopped and keeps only its media; the next hover plays it again and asks
+after its first picture (`engine/preview/flow.rs`). In the app with the 4K film, in a
+1280×800 window: 2,280 MB with the preview open, 1,497 MB 22 seconds after the pointer left,
+2,299 MB hovering again, 1,505 MB 22 seconds later. With a 1080p60 H.264 file, the first
+picture after sleeping took 0.6 s, against 0.4–0.5 s for the pictures before it.
+
 **Not done**
 - **The GPU decoder through a media option.** `:avcodec-hw=d3d11va` on the media wins over the
   player's `none`, and libVLC then decodes on the GPU and copies each picture back: 612 MB
@@ -301,8 +309,6 @@ this computer plays both files on 2, which holds 1,248 MB.
   one thread, at about 41 pictures a second for 4K 10-bit, so the file dropped 31%. It would
   suit 4K at 30 fps and below, and it would bring Windows the subtitle and rotation limits
   macOS has (10 and 3). libVLC 4 removes the question.
-- **The seek preview's decoder stays open** for as long as the media plays, 800 MB at 4K.
-  Closing it a few seconds after the pointer leaves the seek bar would give that back.
 
 **What still plays:** [`docs/format-support-windows.md`](../format-support-windows.md) plays 146
 synthetic files (containers, codecs, sizes up to 8K, audio formats, subtitles, stills) in the
