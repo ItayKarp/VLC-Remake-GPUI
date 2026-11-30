@@ -28,6 +28,22 @@ pub enum Grab {
 pub trait FrameGrabber: Send {
     /// The picture of the file at `path`, `at` from its start.
     fn grab(&mut self, path: &Path, at: Duration) -> Grab;
+
+    /// The pictures of the file at `path` at each of `times`, handed to `each` with their time
+    /// as they arrive, until it answers `false`. A grabber that can work on several pictures at
+    /// once does, so they may arrive in any order; this one grabs them one after another.
+    fn grab_each(
+        &mut self,
+        path: &Path,
+        times: &[Duration],
+        each: &mut dyn FnMut(Duration, Grab) -> bool,
+    ) {
+        for &at in times {
+            if !each(at, self.grab(path, at)) {
+                break;
+            }
+        }
+    }
 }
 
 /// How a grabber finds and sizes its pictures.
@@ -52,8 +68,13 @@ pub fn default_grabber() -> Box<dyn FrameGrabber> {
     grabber(GrabSettings::default())
 }
 
-/// A libVLC grabber that grabs as `settings` say.
+/// A grabber that grabs as `settings` say, with the libVLC the process plays through: a
+/// process holds one libVLC, so one that plays through libVLC 4 grabs with its parser.
 pub fn grabber(settings: GrabSettings) -> Box<dyn FrameGrabber> {
+    #[cfg(target_os = "windows")]
+    if super::libvlc4::is_chosen() {
+        return Box::new(super::libvlc4::thumbnail::LibVlc4Thumbnails::new(settings));
+    }
     Box::new(super::libvlc::thumbnail::LibVlcThumbnails::new(settings))
 }
 

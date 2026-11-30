@@ -39,8 +39,8 @@ static NEXT_TARGET_ID: AtomicU64 = AtomicU64::new(1);
 
 /// libVLC's device and its immediate context.
 pub struct Device {
-    device: ID3D11Device,
-    context: ID3D11DeviceContext,
+    pub(super) device: ID3D11Device,
+    pub(super) context: ID3D11DeviceContext,
 }
 
 impl Device {

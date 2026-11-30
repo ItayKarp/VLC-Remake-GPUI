@@ -1,0 +1,203 @@
+//! Many pictures of one video, fast: a muted libVLC 4 player of its own that stays open on the
+//! file and jumps from time to time, for the seek bar's preview strip (S2.3.3).
+//!
+//! libVLC 4's thumbnail request opens the file again for every picture and decodes on the
+//! CPU: half a second and two to three processor cores a picture for a 4K film, and requests
+//! run one after another however many are made at once. A player opens the file once, decodes
+//! on the GPU and renders small, so a jump costs about 0.15 s and hardly any CPU; the decoded
+//! frames live in video memory, as the main player's do.
+//!
+//! The player plays (silently, with no audio decoded) and is jumped with a seek. A picture
+//! from before the jump may still arrive just after the seek completes, so the one taken is
+//! the second after it. It is read back from its texture ([`Reader`]).
+
+use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+
+use super::LibVlc4Backend;
+use super::readback::Reader;
+use crate::app::media::Media;
+use crate::engine::backend::{self, Backend, BackendEvent, EventReceiver};
+use crate::engine::media_options::MediaOptions;
+use crate::engine::shutdown::{SHUTDOWN_TIMEOUT, shut_down};
+use crate::engine::state::PlaybackState;
+use crate::engine::subtitle_style::SubtitleLoading;
+use crate::engine::thumbnail::{Frame, GrabSettings};
+use crate::engine::values::{BackendSeek, Generation, Start};
+use crate::engine::video::{SharedPicture, TextureSink};
+
+/// How long a seek may take to complete before the pictures after it are taken anyway.
+const SEEK_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the pictures after a jump may take; opening the file is in it for the first.
+const PICTURE_TIMEOUT: Duration = Duration::from_secs(4);
+/// Which picture after a completed jump is taken: the first may be one from before it.
+const TAKEN: u64 = 2;
+/// How often the player's events are looked at while waiting for a seek.
+const POLL: Duration = Duration::from_millis(1);
+/// How long a wait for pictures goes on before the player's events are looked at again.
+const WAIT: Duration = Duration::from_millis(10);
+
+/// A player open on one video, giving pictures of it at any time.
+pub struct Scrubber {
+    /// `None` only while being dropped.
+    backend: Option<Box<LibVlc4Backend>>,
+    events: EventReceiver,
+    caught: Arc<Caught>,
+    reader: Reader,
+    media: Media,
+    generation: Generation,
+    /// Whether nothing plays: before the first picture, and after the end or an error.
+    over: bool,
+}
+
+impl Scrubber {
+    /// A player for the video at `path`, grabbing as `settings` say. The file is opened by the
+    /// first picture asked for.
+    pub fn open(path: &Path, settings: GrabSettings) -> Result<Self> {
+        let reader = Reader::new()?;
+        let (sender, events) = backend::channel();
+        let caught = Arc::new(Caught::new(settings.bounds));
+        let mut backend = Box::new(LibVlc4Backend::new(sender, caught.clone())?);
+        backend.set_mute(true);
+        backend.set_media_options(&MediaOptions {
+            precise_seeks: !settings.keyframes,
+            audio: false,
+            subtitles: SubtitleLoading::default(),
+            ..MediaOptions::default()
+        });
+        let media = Media::File(path.to_path_buf());
+        let generation = Generation::default();
+        Ok(Self { backend: Some(backend), events, caught, reader, media, generation, over: true })
+    }
+
+    /// The picture at `at`, if the player shows one in time.
+    pub fn picture_at(&mut self, at: Duration) -> Option<Frame> {
+        self.note_events();
+        let before = if self.over { self.start(at) } else { self.jump(at) };
+        let picture = self.wait_for(before + TAKEN)?;
+        self.reader
+            .read(&picture)
+            .inspect_err(|error| tracing::warn!("libvlc4: couldn't read a picture back: {error:#}"))
+            .ok()
+    }
+
+    /// The newest picture once `count` were caught. `None` when the player ends or fails
+    /// first (a file that can't be played says so at once), or after [`PICTURE_TIMEOUT`].
+    fn wait_for(&mut self, count: u64) -> Option<SharedPicture> {
+        let deadline = Instant::now() + PICTURE_TIMEOUT;
+        loop {
+            if let Some(picture) = self.caught.after(count, WAIT) {
+                return Some(picture);
+            }
+            self.note_events();
+            if self.over || Instant::now() >= deadline {
+                return None;
+            }
+        }
+    }
+
+    /// Opens the media playing from `at`; the pictures caught so far.
+    fn start(&mut self, at: Duration) -> u64 {
+        self.generation = self.generation.next();
+        self.over = false;
+        let (media, generation) = (self.media.clone(), self.generation);
+        if let Some(backend) = &mut self.backend {
+            backend.open(&media, Start { at, paused: false }, generation);
+        }
+        self.caught.count()
+    }
+
+    /// Seeks to `at` and waits for the seek to complete; the pictures caught by then.
+    fn jump(&mut self, at: Duration) -> u64 {
+        if let Some(backend) = &mut self.backend {
+            backend.seek(BackendSeek::Time(at));
+        }
+        let deadline = Instant::now() + SEEK_TIMEOUT;
+        while Instant::now() < deadline && !self.note_events() {
+            if self.over {
+                return self.start(at);
+            }
+            std::thread::sleep(POLL);
+        }
+        self.caught.count()
+    }
+
+    /// Takes the player's events so far: whether a seek completed among them. An end or an
+    /// error marks the player as over, to be started again.
+    fn note_events(&mut self) -> bool {
+        let mut completed = false;
+        while let Ok(tagged) = self.events.try_recv() {
+            if tagged.generation != self.generation {
+                continue;
+            }
+            match tagged.event {
+                BackendEvent::SeekCompleted => completed = true,
+                BackendEvent::State(
+                    PlaybackState::Ended | PlaybackState::Stopped | PlaybackState::Error(_),
+                ) => self.over = true,
+                _ => {}
+            }
+        }
+        completed
+    }
+}
+
+impl Drop for Scrubber {
+    fn drop(&mut self) {
+        if let Some(backend) = self.backend.take() {
+            shut_down(backend, SHUTDOWN_TIMEOUT);
+        }
+    }
+}
+
+/// The pictures the player presented: how many, and the newest.
+struct Caught {
+    bounds: (u32, u32),
+    state: Mutex<(u64, Option<SharedPicture>)>,
+    arrived: Condvar,
+}
+
+impl Caught {
+    fn new(bounds: (u32, u32)) -> Self {
+        Self { bounds, state: Mutex::new((0, None)), arrived: Condvar::new() }
+    }
+
+    fn state(&self) -> MutexGuard<'_, (u64, Option<SharedPicture>)> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How many pictures were presented so far.
+    fn count(&self) -> u64 {
+        self.state().0
+    }
+
+    /// The newest picture once at least `count` were presented; `None` after `timeout`.
+    fn after(&self, count: u64, timeout: Duration) -> Option<SharedPicture> {
+        let (state, _) = self
+            .arrived
+            .wait_timeout_while(self.state(), timeout, |(presented, _)| *presented < count)
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.0 < count { None } else { state.1.clone() }
+    }
+}
+
+impl TextureSink for Caught {
+    fn present(&self, picture: SharedPicture) {
+        // The pictures are wanted small: later ones are rendered at that size.
+        picture.source.shown_at(self.bounds.0, self.bounds.1);
+        let mut state = self.state();
+        *state = (state.0 + 1, Some(picture));
+        self.arrived.notify_all();
+    }
+
+    fn cleanup(&self) {
+        self.state().1 = None;
+    }
+
+    fn is_wanted(&self) -> bool {
+        true
+    }
+}

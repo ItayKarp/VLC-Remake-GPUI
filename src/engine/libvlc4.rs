@@ -14,6 +14,9 @@
 //!   size it renders at ([`render_size`]) and the thread that shows finished pictures
 //!   ([`presenter`]).
 //! - [`fine_timer`] keeps Windows' timers fine while media plays, so pictures aren't late.
+//! - [`thumbnail`] grabs pictures for the library's thumbnails and the seek bar's preview
+//!   strip: single ones through libVLC 4's parser ([`parser_types`]), many of one file with a
+//!   player of their own ([`scrub`]) whose pictures are read back from the GPU ([`readback`]).
 
 mod api;
 mod control;
@@ -23,14 +26,18 @@ mod events;
 mod events_tests;
 mod fine_timer;
 mod output;
+mod parser_types;
 mod presenter;
 mod query;
+mod readback;
 mod recover;
 mod render_size;
 mod ring;
 pub mod runtime;
+mod scrub;
 #[cfg(test)]
 mod tests;
+pub mod thumbnail;
 mod types;
 mod worker;
 
