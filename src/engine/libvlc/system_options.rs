@@ -13,7 +13,7 @@ use crate::engine::system_options::{Ciphers, SystemOptions};
 /// 4K), so HEVC gets the 6 every other codec has. Measured on Windows (ADR 0001): 4K60 HEVC
 /// 10-bit drops nothing at 6, and holds 250 MB less than at 10.
 const AUTOMATIC_THREADS_MAX: u32 = 6;
-/// The threads a helper decoder gets (the seek preview, thumbnails): it decodes single
+/// The threads a helper decoder gets (thumbnails, the seek bar's preview strip): it decodes single
 /// pictures, not in real time, and its decoder's pictures are as large as the player's.
 pub(super) const HELPER_THREADS_ARGUMENT: &str = "--avcodec-threads=2";
 

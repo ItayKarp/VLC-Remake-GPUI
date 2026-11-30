@@ -19,6 +19,7 @@ use super::{device_failure, subtitle_style};
 use crate::app::media::Media;
 use crate::engine;
 use crate::engine::backend::{Backend, EventSender};
+use crate::engine::media_info::VideoSize;
 use crate::engine::player::{Player, PlayerEvent};
 use crate::engine::state::{ErrorKind, PlaybackState};
 use crate::library;
@@ -128,6 +129,24 @@ impl MainWindow {
         self.load_linked_subtitles(cx);
     }
 
+    /// The video's size is known, changed or gone: what depends on it follows, and a video
+    /// that just showed its size gets its window fitted and its preview strip started.
+    fn video_resized(
+        &mut self,
+        size: Option<VideoSize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.refit_pip(cx);
+        self.update_display_sleep(window, cx);
+        self.sync_video_window(window, cx);
+        self.sync_strip(cx);
+        if let Some(size) = size {
+            self.fit_to_video((size.width as f32, size.height as f32), window, cx);
+            self.start_fullscreen(window, cx);
+        }
+    }
+
     fn on_player_event(
         &mut self,
         player: &Entity<Player>,
@@ -162,15 +181,7 @@ impl MainWindow {
                 self.sync_pip(window, cx);
                 cx.notify();
             }
-            PlayerEvent::VideoSizeChanged(size) => {
-                self.refit_pip(cx);
-                self.update_display_sleep(window, cx);
-                self.sync_video_window(window, cx);
-                if let Some(size) = size {
-                    self.fit_to_video((size.width as f32, size.height as f32), window, cx);
-                    self.start_fullscreen(window, cx);
-                }
-            }
+            PlayerEvent::VideoSizeChanged(size) => self.video_resized(*size, window, cx),
             PlayerEvent::HdrChanged(status) => self.warn_hdr(*status, cx),
             _ => self.on_audio_event(event, cx),
         }

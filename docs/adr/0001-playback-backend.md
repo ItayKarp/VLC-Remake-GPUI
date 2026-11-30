@@ -294,13 +294,27 @@ the app, the 4K film went from 1,780 MB to 1,475 MB playing, and from 3,050 MB t
 with the seek preview open. A slow computer with many cores may want more threads for 4K HEVC;
 this computer plays both files on 2, which holds 1,248 MB.
 
-**Also done: the idle seek preview sleeps.** Its decoder stayed open for as long as the media
-played, paused but holding its decoded pictures. Now, 15 seconds after its last picture, the
-preview player is stopped and keeps only its media; the next hover plays it again and asks
-after its first picture (`engine/preview/flow.rs`). In the app with the 4K film, in a
-1280×800 window: 2,280 MB with the preview open, 1,497 MB 22 seconds after the pointer left,
-2,299 MB hovering again, 1,505 MB 22 seconds later. With a 1080p60 H.264 file, the first
-picture after sleeping took 0.6 s, against 0.4–0.5 s for the pictures before it.
+**Also done: the seek preview decodes nothing at hover.** The second decoder that answered
+each hover stayed open for as long as the media played, paused but holding its decoded
+pictures: the 800 MB between 1,475 MB and 2,278 MB above. Streaming services and IINA don't
+decode at hover; they show pictures made ahead of time. The app now does the same
+(`engine/preview/strip.rs`): when a local video loads, a job makes up to 240 pictures of it in
+the background with the thumbnailer's grabber, the seek bar shows the nearest one, and the
+finished strip is cached. The preview decoder and its code are gone. With the 4K film in a
+1280×800 window:
+
+| | Committed (private) | In use (working set) |
+|---|---|---|
+| While the strip is made, the first 116 s of a file never played before | 2,321–2,340 MB | 1,466–1,508 MB |
+| After that, hovering or not | 1,490–1,560 MB | 1,170–1,260 MB |
+| A file whose strip is cached, hovering | 1,488–1,515 MB | 1,170–1,205 MB |
+
+The grabber commits a 4K decoder's whole picture pool but touches little of it, as each grab
+stops at its first picture: 800 MB committed, about 250 MB in use. The strip is 2.5 MB on
+disk. A 70-second 1080p60 file's strip (140 exact pictures) took 29 s. One keyframe picture of
+the 4K film costs libVLC about 0.47 s, an exact one about 0.8 s. A first version made the
+strip on the first hover and kept the decoder for the gaps; with both running it committed
+3,100 MB, so the decoder went and the strip starts at once.
 
 **Not done**
 - **The GPU decoder through a media option.** `:avcodec-hw=d3d11va` on the media wins over the

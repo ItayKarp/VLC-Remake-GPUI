@@ -1,8 +1,8 @@
 //! The hover card (S2.3.2, `seek_thumbnail/thumbnail.png`): a 16:9 preview over the time it
 //! shows, above the seek bar, following the pointer (or the handle while dragging) and kept
-//! inside the window. The time shows at once; the picture arrives when the preview decoder has
-//! it, a grey frame meanwhile or when there is none. Audio and network streams get the time
-//! alone. Over a chapter, the chapter's name shows above the time (S8.2.2, not designed), the
+//! inside the window. The time shows at once; the picture is the nearest one of the video's
+//! preview strip, a grey frame until the strip has one or when there is none. Audio and network
+//! streams get the time alone. Over a chapter, the chapter's name shows above the time (S8.2.2, not designed), the
 //! time-only card widening to hold it.
 
 use std::sync::Arc;
@@ -12,7 +12,6 @@ use gpui::{
 };
 
 use super::geometry;
-use super::preview::Picture;
 use crate::main_window::MainWindow;
 use crate::main_window::control_bar::clock;
 use crate::theme::Palette;
@@ -87,7 +86,7 @@ impl MainWindow {
     /// The 16:9 frame: the newest preview letterboxed on black, or a grey placeholder.
     fn preview_frame(&self, p: &Palette, cx: &App) -> Div {
         let frame = div().w_full().h(px(FRAME_HEIGHT)).rounded(px(8.)).overflow_hidden();
-        let Some(Picture::Frame(image)) = self.seek_bar.previews.picture() else {
+        let Some(image) = self.seek_bar.previews.picture() else {
             return frame.bg(p.well);
         };
         let aspect = self

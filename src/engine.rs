@@ -15,7 +15,7 @@
 //!   them by the preferred [`language`]s (S1.6).
 //! - [`audio`]: output devices, speaker setup and hot-plug routing (S1.5).
 //! - [`video`]: the sink interface decoded pictures are delivered through (S1.4).
-//! - [`preview`]: seek-bar preview pictures from a second, muted decoder (S2.3.3).
+//! - [`preview`]: seek-bar preview pictures, made ahead of time into a cached strip (S2.3.3).
 //! - [`lengths`]: how long queued media is, read without playing it (S3.2.2).
 //! - [`media_options`]: how new media opens: stream quality, disc menu language and seek
 //!   precision (S5.7).

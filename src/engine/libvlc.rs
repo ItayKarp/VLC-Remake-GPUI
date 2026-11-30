@@ -54,7 +54,6 @@ mod navigation_tests;
 pub mod options;
 mod picture;
 mod prepare;
-pub mod preview;
 mod query;
 mod recording;
 #[cfg(test)]
