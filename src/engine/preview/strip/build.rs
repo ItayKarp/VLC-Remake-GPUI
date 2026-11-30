@@ -8,8 +8,8 @@ use super::plan::Plan;
 use super::{Strip, Tile};
 use crate::engine::thumbnail::{FrameGrabber, Grab};
 
-/// After this many grabs in a row without a picture, the rest aren't tried: the file isn't
-/// giving pictures, and every miss may have waited out the grabber's timeout.
+/// After this many grabs in a row without a picture (as they arrive), the rest aren't tried:
+/// the file isn't giving pictures, and every miss may have waited out the grabber's timeout.
 pub const MAX_MISSES: u32 = 5;
 
 /// How making a strip ended.
@@ -23,9 +23,9 @@ pub enum Built {
     Stopped,
 }
 
-/// Makes the strip `plan` describes of the file at `path`, grabbing with `grabber`. It hands
-/// `report` the strip before the first grab (empty) and after every picture, and looks at
-/// `cancelled` between grabs.
+/// Makes the strip `plan` describes of the file at `path`, grabbing with `grabber`, several
+/// pictures at once when it can. It hands `report` the strip before the first grab (empty) and
+/// after every picture, and looks at `cancelled` after every grab.
 pub fn build(
     path: &Path,
     plan: &Plan,
@@ -35,28 +35,32 @@ pub fn build(
 ) -> Built {
     let mut strip = Strip::default();
     report(&strip);
-    let mut misses = 0;
-    for &time in &plan.times {
-        if cancelled.load(Ordering::Relaxed) {
-            return Built::Stopped;
-        }
-        let tile = match grabber.grab(path, time) {
+    if cancelled.load(Ordering::Relaxed) {
+        return Built::Stopped;
+    }
+    let (mut misses, mut unavailable) = (0, false);
+    grabber.grab_each(path, &plan.times, &mut |time, grab| {
+        let tile = match grab {
             Grab::Frame(frame) => Tile::new(time, &frame),
             Grab::Nothing => None,
-            Grab::Unavailable => return Built::Nothing,
-        };
-        let Some(tile) = tile else {
-            misses += 1;
-            if misses == MAX_MISSES {
-                break;
+            Grab::Unavailable => {
+                unavailable = true;
+                return false;
             }
-            continue;
         };
-        misses = 0;
-        strip.insert(tile);
-        report(&strip);
+        if let Some(tile) = tile {
+            misses = 0;
+            strip.insert(tile);
+            report(&strip);
+        } else {
+            misses += 1;
+        }
+        misses < MAX_MISSES && !cancelled.load(Ordering::Relaxed)
+    });
+    if cancelled.load(Ordering::Relaxed) {
+        return Built::Stopped;
     }
-    if strip.tiles().is_empty() {
+    if unavailable || strip.tiles().is_empty() {
         return Built::Nothing;
     }
     Built::Strip(strip)

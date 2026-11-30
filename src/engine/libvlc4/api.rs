@@ -11,6 +11,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use libloading::Library;
 
+use super::parser_types::{ParserConfig, ThumbnailCallbacks, ThumbnailRequest};
 use super::types::{
     ChapterDescription, CleanupCb, MakeCurrentCb, MediaStats, MediaTrack, MetadataCb,
     PlayerCallbacks, SelectPlaneCb, SetWindowCb, SetupCb, SwapCb, UpdateOutputCb,
@@ -33,6 +34,12 @@ opaque! {
     MediaPlayer;
     /// `libvlc_media_tracklist_t`.
     TrackList;
+    /// `libvlc_parser_t`.
+    Parser;
+    /// `libvlc_parser_task`.
+    ParserTask;
+    /// `libvlc_picture_t`.
+    Picture;
 }
 
 type Player = *mut MediaPlayer;
@@ -109,6 +116,21 @@ libvlc_api! {
         Option<SelectPlaneCb>,
         *mut c_void
     ) -> bool;
+    libvlc_parser_new: fn(*mut Instance, *const ParserConfig) -> *mut Parser;
+    libvlc_parser_destroy: fn(*mut Parser);
+    libvlc_parser_task_new_thumbnail: fn(
+        *mut Parser,
+        *const ThumbnailRequest,
+        *const ThumbnailCallbacks,
+        *mut c_void
+    ) -> *mut ParserTask;
+    libvlc_parser_submit: fn(*mut Parser, *mut ParserTask) -> c_int;
+    libvlc_parser_cancel_request: fn(*mut Parser, *mut ParserTask) -> usize;
+    libvlc_parser_task_release: fn(*mut ParserTask);
+    libvlc_picture_get_buffer: fn(*const Picture, *mut usize) -> *const u8;
+    libvlc_picture_get_stride: fn(*const Picture) -> c_uint;
+    libvlc_picture_get_width: fn(*const Picture) -> c_uint;
+    libvlc_picture_get_height: fn(*const Picture) -> c_uint;
 }
 
 /// The libVLC libraries, core first, so `libvlc.dll` binds to the core loaded beside it.
