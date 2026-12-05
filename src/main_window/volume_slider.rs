@@ -143,9 +143,11 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Ends a drag when the button is released anywhere.
+    /// Ends a drag when the button is released anywhere, and remembers the volume it stopped
+    /// at, which wasn't during the drag (`audio.rs`).
     fn end_volume_drag(&mut self, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.volume_slider.dragging) {
+            self.remember_volume(cx);
             cx.notify();
         }
     }

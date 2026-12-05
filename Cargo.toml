@@ -153,6 +153,12 @@ short_description = "Redesigned VLC media player"
 # File types and URL schemes for Finder's "Open With" (S0.6.3); see src/app/file_types.rs.
 osx_info_plist_exts = ["packaging/macos/Info.plist.ext"]
 
+# Release builds are what ships and what the performance budgets (PRD S9.3) are measured on:
+# optimized across crates, as one code generation unit. They take longer to build for it.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
 # Clean-code rules (mirrors learnrust's CLEAN_CODE.md; thresholds live in clippy.toml).
 [lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

@@ -112,8 +112,6 @@ fn is_same_file(_: &fs::Metadata, _: &fs::Metadata) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
     use crate::opening::scratch::scratch_dir;
 
@@ -135,6 +133,7 @@ mod tests {
     #[test]
     fn a_path_that_isnt_unicode_is_its_own_key() {
         use std::os::unix::ffi::OsStrExt as _;
+        use std::path::PathBuf;
         let path = PathBuf::from(OsStr::from_bytes(b"/m/\xFFA.mkv"));
         let key = PathKey::new(&path, Case::Insensitive);
         assert_eq!(stored_path::decode(key.as_str()), Some(path));
