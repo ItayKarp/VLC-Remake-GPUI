@@ -9,6 +9,7 @@ use std::sync::{Condvar, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 use super::api::Media;
+use super::fine_timer::FineTimers;
 use super::types::{
     CAPABILITY_PAUSE, CAPABILITY_SEEK, PlayerCallbacks, STATE_ERROR, STATE_OPENING, STATE_PAUSED,
     STATE_PLAYING, STATE_STOPPED, STOPPING_EOS, STOPPING_ERROR,
@@ -55,6 +56,8 @@ pub struct Shared {
     ending: AtomicU8,
     /// Whether the player has stopped since [`Self::expect_stop`], and its wake-up.
     stopped: (Mutex<bool>, Condvar),
+    /// Fine Windows timers, held while the media plays.
+    pub fine_timers: FineTimers,
 }
 
 impl Shared {
@@ -73,6 +76,7 @@ impl Shared {
             position: AtomicI64::new(0),
             ending: AtomicU8::new(ENDING_BY_COMMAND),
             stopped: (Mutex::new(true), Condvar::new()),
+            fine_timers: FineTimers::default(),
         }
     }
 
@@ -155,6 +159,10 @@ impl Shared {
     fn playing(&self) {
         self.paused.store(false, Ordering::Relaxed);
         self.reopening.store(false, Ordering::Relaxed);
+        // Not for a report that comes after the media began to stop.
+        if self.is_live() {
+            self.fine_timers.hold();
+        }
         let first = !self.started.swap(true, Ordering::Relaxed);
         self.state(PlaybackState::Playing);
         if first {
@@ -167,6 +175,8 @@ impl Shared {
     fn paused(&self) {
         self.paused.store(true, Ordering::Relaxed);
         self.reopening.store(false, Ordering::Relaxed);
+        // A picture that stays has no deadline to meet.
+        self.fine_timers.release();
         let first = !self.started.swap(true, Ordering::Relaxed);
         self.state(PlaybackState::Paused);
         if first {
@@ -176,6 +186,10 @@ impl Shared {
 
     /// Stopped: by a command, at the media's end, or on an error, which the worker names.
     fn stopped(&self) {
+        // Not for the late stop of the media before, once the next one is starting.
+        if !self.is_live() {
+            self.fine_timers.release();
+        }
         match self.ending.swap(ENDING_BY_COMMAND, Ordering::Relaxed) {
             ENDING_ON_ERROR => self.ask_worker(Message::Failed(self.generation())),
             ENDING_AT_ITS_END => self.ask_worker(Message::Ended(self.generation())),

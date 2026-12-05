@@ -45,7 +45,8 @@ fn m3u8_round_trips_with_relative_and_absolute_paths() {
         assert_eq!(read, medias(&items), "{paths:?}");
         assert!(text.starts_with("#EXTM3U\n#PLAYLIST:Mix\n#EXTINF:123,Ünïcode & <song>\n"));
         assert!(text.contains("#EXTINF:-1,#hash\n"));
-        assert_eq!(text.contains("music/Ünïcode"), paths == PathStyle::Relative || cfg!(unix));
+        // Paths are written with the platform's separator, relative ones too.
+        assert_eq!(text.contains("music/Ünïcode"), cfg!(unix), "{paths:?}");
     }
     let (text, ..) = round_trip(Format::M3u8, PathStyle::Relative);
     assert!(text.contains("\n./#hash.mp3\n"), "{text}");

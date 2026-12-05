@@ -12,7 +12,7 @@ mod streaming;
 mod sync;
 mod tracks;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -95,6 +95,16 @@ impl Rig {
     fn count(&self, wanted: &PlayerEvent) -> usize {
         self.events.borrow().iter().filter(|event| *event == wanted).count()
     }
+
+    /// Counts, from now on, how often the player tells its observers to look again.
+    fn count_notifications(&self, cx: &mut TestAppContext) -> Rc<Cell<usize>> {
+        let count = Rc::new(Cell::new(0));
+        let counted = count.clone();
+        cx.update(|cx| {
+            cx.observe(&self.player, move |_, _| counted.set(counted.get() + 1)).detach();
+        });
+        count
+    }
 }
 
 fn secs(secs: u64) -> Duration {
@@ -137,6 +147,24 @@ fn rapid_seeks_send_only_the_first_and_the_latest(cx: &mut TestAppContext) {
     let seeks =
         [Command::Seek(BackendSeek::Time(secs(10))), Command::Seek(BackendSeek::Time(secs(30)))];
     assert_eq!(rig.mock.take_commands(), seeks);
+    assert_eq!(rig.player.read_with(cx, |player, _| player.position()), secs(30));
+}
+
+#[gpui::test]
+fn reports_that_change_nothing_shown_do_not_wake_observers(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx, MockMedia::manual());
+    rig.open(cx);
+    rig.emit(cx, BackendEvent::Seekable(true));
+    rig.emit(cx, BackendEvent::Duration(Some(secs(60))));
+    rig.run(cx, |player, cx| player.seek(SeekTarget::Absolute(secs(30)), cx));
+    let woken = rig.count_notifications(cx);
+    // The position from before the seek, and what is known already.
+    rig.emit(cx, BackendEvent::Position(secs(5)));
+    rig.emit(cx, BackendEvent::Seekable(true));
+    rig.emit(cx, BackendEvent::Duration(Some(secs(60))));
+    assert_eq!(woken.get(), 0);
+    rig.emit(cx, BackendEvent::Duration(Some(secs(90))));
+    assert_eq!(woken.get(), 1);
     assert_eq!(rig.player.read_with(cx, |player, _| player.position()), secs(30));
 }
 

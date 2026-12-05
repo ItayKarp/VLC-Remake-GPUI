@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use super::api::{Instance, LibVlc, Media, MediaPlayer};
 use super::events::Shared;
-use super::fine_timer::FineTimer;
 use super::output::{Notice, Output};
 use super::recover::PlayerSettings;
 use super::types::MediaStats;
@@ -87,8 +86,6 @@ pub struct Worker {
     /// Whether the open media has shown any track yet: media that ends without one had nothing
     /// to play.
     pub(super) had_tracks: bool,
-    /// Fine Windows timers, held from a media's start to its stop.
-    pub(super) fine_timer: Option<FineTimer>,
     /// The speed, volume and mute the media player was told.
     pub(super) settings: PlayerSettings,
 }
@@ -111,7 +108,6 @@ impl Worker {
             source: None,
             media_options: MediaOptions::default(),
             had_tracks: false,
-            fine_timer: None,
             settings: PlayerSettings::default(),
         }
     }
@@ -187,7 +183,7 @@ impl Worker {
         if !self.shared.wait_stopped(STOP_LIMIT) {
             tracing::warn!("libvlc4: the media before is still stopping");
         }
-        self.fine_timer = None;
+        self.shared.fine_timers.release();
         self.output.blank();
     }
 
@@ -210,7 +206,9 @@ impl Worker {
 
     /// Starts or resumes the player's media.
     pub(super) fn start_playing(&mut self) {
-        self.fine_timer = self.fine_timer.take().or_else(FineTimer::start);
+        // Fine timers from before the first picture is due; libVLC's reports keep them in step
+        // with the media from here (`fine_timer.rs`).
+        self.shared.fine_timers.hold();
         if !self.shared.is_live() {
             self.output.media_starts();
         }
@@ -219,7 +217,7 @@ impl Worker {
         // SAFETY: the player is live.
         if unsafe { (self.vlc.api.libvlc_media_player_play)(self.handles.player) } != 0 {
             self.shared.nothing_started();
-            self.fine_timer = None;
+            self.shared.fine_timers.release();
             tracing::warn!("libvlc4: play failed: {}", self.vlc.last_error());
             self.shared.send(BackendEvent::State(PlaybackState::Error(ErrorKind::OpenFailed)));
         }
@@ -239,8 +237,7 @@ impl Worker {
         unsafe { create(text.as_ptr()) }
     }
 
-    fn ended(&mut self, generation: Generation) {
-        self.fine_timer = None;
+    fn ended(&self, generation: Generation) {
         self.blank_unless_playing();
         self.write_counters();
         let state = if self.had_tracks {
@@ -251,8 +248,7 @@ impl Worker {
         self.shared.events.send(generation, BackendEvent::State(state));
     }
 
-    fn failed(&mut self, generation: Generation) {
-        self.fine_timer = None;
+    fn failed(&self, generation: Generation) {
         self.blank_unless_playing();
         let started = self.shared.started.load(Ordering::Relaxed);
         let kind = failure::classify(self.source.as_ref(), started);

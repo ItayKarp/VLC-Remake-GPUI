@@ -170,9 +170,9 @@ impl Active {
         format.height = self.target.height;
         format.pitches = [0; MAX_PLANES];
         format.lines = [0; MAX_PLANES];
-        for plane in 0..3 {
+        for (plane, lines) in rows.into_iter().enumerate() {
             format.pitches[plane] = (self.pitches[plane.min(1)] * SAMPLE) as u32;
-            format.lines[plane] = rows[plane] as u32;
+            format.lines[plane] = lines as u32;
         }
     }
 

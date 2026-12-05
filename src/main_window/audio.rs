@@ -68,10 +68,7 @@ impl MainWindow {
         }
         let Some((player, _)) = &self.player else { return };
         match event {
-            PlayerEvent::VolumeChanged => {
-                let percent = player.read(cx).volume().as_percent();
-                settings::update(cx, |s| s.local.audio.last_volume_percent = percent);
-            }
+            PlayerEvent::VolumeChanged => self.remember_volume(cx),
             PlayerEvent::AudioDeviceLost(device) => {
                 let name = &device.name;
                 let text = tr!("{name} disconnected. Sound moved to the system default.", name);
@@ -89,6 +86,20 @@ impl MainWindow {
                 self.audio.warned_no_device = none;
             }
             _ => {}
+        }
+    }
+
+    /// Remembers the volume for the next launch (D21), when it differs from the one remembered.
+    /// Not while the wedge is dragged, which changes it at every pointer move: the drag's end
+    /// remembers where it stopped, so the settings and all that follows them change once.
+    pub(super) fn remember_volume(&self, cx: &mut Context<Self>) {
+        if self.volume_slider.is_dragging() {
+            return;
+        }
+        let Some((player, _)) = &self.player else { return };
+        let percent = player.read(cx).volume().as_percent();
+        if settings::get(cx).local.audio.last_volume_percent != percent {
+            settings::update(cx, |s| s.local.audio.last_volume_percent = percent);
         }
     }
 }

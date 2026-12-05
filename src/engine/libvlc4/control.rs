@@ -60,7 +60,7 @@ impl Worker {
 
     /// Asks libVLC to stop; it reports when it has.
     fn stop(&mut self) {
-        self.fine_timer = None;
+        self.shared.fine_timers.release();
         // SAFETY: the player is live.
         unsafe { (self.vlc.api.libvlc_media_player_stop_async)(self.handles.player) };
     }

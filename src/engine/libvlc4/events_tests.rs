@@ -93,6 +93,29 @@ fn the_first_play_reads_everything_and_later_ones_do_not() {
 }
 
 #[test]
+fn fine_timers_are_held_only_while_libvlc_says_the_media_plays() {
+    let fixture = Fixture::new();
+    let held = || fixture.shared.fine_timers.are_held();
+    // The worker announces a start before it asks libVLC for it.
+    fixture.shared.starting();
+    fixture.state(STATE_PLAYING);
+    assert!(held());
+    fixture.state(STATE_PAUSED);
+    assert!(!held(), "a paused picture has no deadline");
+    fixture.state(STATE_PLAYING);
+    assert!(held());
+    // The late stop of the media before, while this one plays, takes nothing away.
+    fixture.state(STATE_STOPPED);
+    assert!(held());
+    fixture.stopping(STOPPING_USER);
+    fixture.state(STATE_STOPPED);
+    assert!(!held());
+    // Nor does a late report of playing bring them back for media that stopped.
+    fixture.state(STATE_PLAYING);
+    assert!(!held());
+}
+
+#[test]
 fn a_stop_is_named_by_why_the_media_stopped() {
     let mut fixture = Fixture::new();
     fixture.stopping(STOPPING_USER);
