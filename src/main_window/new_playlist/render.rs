@@ -3,13 +3,14 @@
 
 use gpui::{
     ClickEvent, Context, Div, ExternalPaths, FontWeight, ObjectFit, SharedString, Stateful, Window,
-    accesskit, div, img, prelude::*, px, svg,
+    accesskit, div, prelude::*, px, svg,
 };
 
 use super::{NewPlaylistDialog, Thumbnail};
 use crate::assets::icons;
 use crate::theme::{self, Palette};
 use crate::ui::button::{Button, ButtonStyle, IconButton};
+use crate::ui::picture::Picture;
 use crate::ui::{focus, metrics};
 
 /// The dialog's width when the window has room.
@@ -126,7 +127,11 @@ impl NewPlaylistDialog {
     fn thumbnail_well(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let picked = match &self.thumbnail {
             Thumbnail::Picked(path) => Some(
-                img(path.clone()).absolute().inset_0().size_full().object_fit(ObjectFit::Cover),
+                Picture::new(path.clone())
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
             ),
             _ => None,
         };
