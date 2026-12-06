@@ -16,12 +16,11 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-    D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_RESOURCE_MISC_SHARED,
-    D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Query,
-    ID3D11RenderTargetView, ID3D11Texture2D,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_QUERY_DESC,
+    D3D11_QUERY_EVENT, D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_NTHANDLE,
+    D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device,
+    ID3D11DeviceContext, ID3D11Query, ID3D11RenderTargetView, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
@@ -33,6 +32,8 @@ use windows::core::{BOOL, Interface as _};
 pub const TARGET_FORMAT: i32 = DXGI_FORMAT_B8G8R8A8_UNORM.0;
 /// What a cleared target shows: opaque black.
 const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+/// `GetData` flags that leave it free to send the device's queued commands to the GPU.
+const GET_DATA_FLUSHING: u32 = 0;
 
 /// The id the next [`Target`] gets; ids are never reused, as GPUI keeps textures by id.
 static NEXT_TARGET_ID: AtomicU64 = AtomicU64::new(1);
@@ -99,14 +100,18 @@ impl Device {
     /// Whether the GPU has run everything drawn before `mark`, so another device that samples
     /// the target afterwards sees the finished picture. A lost device answers `true`: nothing
     /// will ever finish.
+    ///
+    /// Asking sends what is queued to the GPU, as [`Self::mark`] did. Asked without that
+    /// (`D3D11_ASYNC_GETDATA_DONOTFLUSH`), a picture nothing is drawn after, such as a paused
+    /// one, got no answer within 50 ms; asked this way it gets one within 5 ms (measured
+    /// 2026-12-06).
     pub fn has_passed(&self, mark: &Mark) -> bool {
         let mut done = BOOL(0);
         let size = size_of::<BOOL>() as u32;
         // SAFETY: the query belongs to this device; `done` is writable for a `BOOL`, which is
         // what an event query answers with.
         let asked = unsafe {
-            let flags = D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32;
-            self.context.GetData(&mark.query, Some((&raw mut done).cast()), size, flags)
+            self.context.GetData(&mark.query, Some((&raw mut done).cast()), size, GET_DATA_FLUSHING)
         };
         asked.is_err() || done.as_bool()
     }

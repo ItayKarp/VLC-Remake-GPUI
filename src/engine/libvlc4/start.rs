@@ -17,6 +17,7 @@ use anyhow::{Context as _, Result, bail};
 
 use super::api::{Instance, LibVlc, MediaPlayer};
 use super::events::{CALLBACKS, Shared};
+use super::keep_awake::KeepAwake;
 use super::output::Output;
 use super::runtime;
 use super::worker::{Handles, Message, Worker};
@@ -43,8 +44,13 @@ pub fn run(
     video: Arc<dyn TextureSink>,
     inbox: &Receiver<Message>,
 ) {
+    // Before libVLC starts: the sound output is timed meanwhile, and the first open then
+    // knows whether to wait for it (`keep_awake.rs`).
+    let keep_awake = KeepAwake::new();
     match start(&vlc, &shared, video) {
-        Ok((handles, output)) => Worker::new(vlc, handles, shared, output).run(inbox),
+        Ok((handles, output)) => {
+            Worker::new(vlc, handles, shared, output, keep_awake).run(inbox);
+        }
         Err(error) => {
             tracing::error!("libvlc4: the backend can't start: {error:#}");
             refuse_opens(&shared.events, inbox);
@@ -60,7 +66,7 @@ fn start(
     video: Arc<dyn TextureSink>,
 ) -> Result<(Handles, Arc<Output>)> {
     let began = Instant::now();
-    let output = Output::new(video, {
+    let output = Output::new(video, shared.repeats.clone(), {
         let worker = shared.worker.clone();
         // An error means the worker exited during shutdown; nothing is left to do.
         move |notice| _ = worker.send(Message::Output(notice))

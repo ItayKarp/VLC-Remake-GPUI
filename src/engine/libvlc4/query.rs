@@ -1,7 +1,7 @@
 //! Reads what libVLC knows about the open media (tracks, video size, chapters, metadata) and
 //! sends it to the player, on the worker thread.
 
-use std::ffi::c_int;
+use std::ffi::{c_int, c_uint};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -66,6 +66,19 @@ impl Worker {
             }
             (api.libvlc_media_tracklist_delete)(list);
         }
+    }
+
+    /// How long one frame of the video that plays lasts, when its track says.
+    pub(super) fn frame_time(&self) -> Option<Duration> {
+        let mut frame = None;
+        self.for_each_track(TrackKind::Video, |listed| {
+            // SAFETY: a listed video track's detail is NULL or its video details.
+            let video = unsafe { listed.detail.video.as_ref() };
+            if let (true, Some(video)) = (listed.selected, video) {
+                frame = frame_time(video.frame_rate_num, video.frame_rate_den);
+            }
+        });
+        frame
     }
 
     /// Sends the tracks, the selection and the video's size. Not while the media stops: libVLC
@@ -164,6 +177,11 @@ unsafe fn describe(kind: TrackKind, listed: &MediaTrack) -> (Track, Option<Video
     (track, size)
 }
 
+/// The length of one frame at `frames` in `seconds`; `None` for a rate libVLC doesn't know.
+fn frame_time(frames: c_uint, seconds: c_uint) -> Option<Duration> {
+    (frames > 0 && seconds > 0).then(|| Duration::from_secs(seconds.into()) / frames)
+}
+
 fn says_forced(title: &str) -> bool {
     title.split(|c: char| !c.is_alphanumeric()).any(|word| word.eq_ignore_ascii_case(FORCED))
 }
@@ -176,6 +194,14 @@ mod tests {
     fn a_title_naming_forced_marks_the_track() {
         assert!(says_forced("English (Forced)"));
         assert!(!says_forced("Reinforced concrete"));
+    }
+
+    #[test]
+    fn a_frame_lasts_the_inverse_of_the_frame_rate() {
+        assert_eq!(frame_time(25, 1), Some(Duration::from_millis(40)));
+        assert_eq!(frame_time(30_000, 1001), Some(Duration::from_nanos(33_366_666)));
+        assert_eq!(frame_time(0, 1), None);
+        assert_eq!(frame_time(25, 0), None);
     }
 
     #[test]

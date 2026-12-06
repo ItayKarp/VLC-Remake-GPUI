@@ -97,6 +97,105 @@ What libVLC 4 does differently from libVLC 3, as found:
 - **A picture counts as late when rendering it ends after its time, by any amount.** libVLC
   asks Windows for 5 ms timers and leaves itself 4 ms of margin; with 1 ms timers no picture
   was late (ADR 0001).
+- **A paused player draws its picture again every 80 ms** (`VOUT_REDISPLAY_DELAY`; libVLC 3
+  does the same), and doesn't say which pictures are repeats. The backend shows a paused
+  picture only within a second of something that may have changed it, and otherwise once a
+  second (`engine/repeats.rs`). A picture nothing is drawn after also got no answer from a
+  GPU query that doesn't flush, so the presenter waited its whole 50 ms for each: the query
+  is asked with a flush (`d3d.rs`), and answers within 5 ms.
+- **A seek while paused goes wrong in this nightly.** libVLC counts the time it stood paused
+  before the seek as lateness (`ES_OUT_SET_(GROUP_)PCR is called N ms late`): it reads the
+  file on at full speed while paused, and after the resume plays from the wrong place, drops
+  every picture as late, or shows none. With a pause made new just before the seek it shows no
+  picture of the place sought in 3 seeks of 8. A seek while playing with a pause right after
+  it works: libVLC applies a pause that comes while it buffers after the first picture. So a
+  seek while paused is the orders seek, play, pause (`pause.rs`, `control.rs`), with a speed
+  order between play and pause, because libVLC makes one order of two state orders in a row.
+  A play that reaches libVLC before that pause has landed leaves the media paused, so `play`,
+  the next seek and a frame step wait for it, 1 s at most.
+- **A pause that lands as the audio output starts can break the WASAPI output.** While its
+  start is deferred (0.07 to 0.1 s after the first audio block), `Pause` in
+  `modules/audio_output/wasapi.c` only disarms the start; a block still queued arms it again,
+  and the stream then plays while paused. The resume fails (`stream failed to start:
+  0x88890005`), the stream stays in its error state without sound, and the nightly's
+  assertion in `TimingReport` aborts the process. Four pauses land there: the pause of a seek
+  while paused, the pause of media opened paused, and a pause the user makes while a file
+  opens or right after a seek (libVLC applies a pause that comes while it buffers when the
+  buffering ends, after the first sound). Unguarded, 5 runs of 6 aborted, within 109 rounds of
+  open or seek, pause, play (2026-12-06). A seek empties the output, which puts it right, but
+  a `play` that seeks first starts as a seek does, and an exact seek decodes from the key
+  frame before the place: in the app the picture moved 0.2 s after the key press for a file
+  opened paused at its beginning, 0.64 s for a 1080p60 file opened paused at 20 s and 1.3 s
+  for a 4K60 file there, against 0.04 s for a plain resume. So `play` seeks only when the
+  output does play by itself. libVLC does not say so, but Windows does: the streams a process
+  plays on an output device form audio sessions, and a session is active exactly while one of
+  its streams runs (`audio_session.rs`; asking takes 3 to 15 ms). In 8 runs that always
+  resumed, the abort came in the one round where a session was active, and all 84 rounds
+  without one resumed fine. `Pause` keeps the place the open or the last seek put the media,
+  moved by the frames stepped since, until libVLC's position reports show it playing on from
+  there for 0.2 s (it reports about four a second, so for about the first half second of
+  playing). Before `play` resumes media paused that early it asks Windows, 0.3 s or more
+  after libVLC reported the pause (the start the pause left armed has come by then; asked
+  sooner, 9 answers of 320 were still "no"), and seeks to `Pause::stands_at` first when a
+  session is active, when libVLC has not reported the pause yet, or when Windows can't be
+  asked. 320 such rounds ran without a failed start; 62 of them needed the seek, one early
+  pause in five. **Not guarded:** a pause right after another audio track is chosen, which
+  starts the output anew as well.
+- **An output that is slow to start freezes the picture one second after the sound starts.**
+  `StartNow` in `modules/audio_output/wasapi.c` reports the device's clock right after
+  `IAudioClient_Start`, when its position is still 0, and next one second later
+  (`TIMING_REPORT_DELAY`). The core sets the clock's offset to each report at once and
+  averages only its rate (`vlc_clock_master_update_coeff` in `src/clock/clock.c`), so the time
+  the device took to start comes as one step back, and the video output holds its picture
+  that long. Measured 2026-12-06 with libVLC's tracer (`--tracer=json
+  --json-tracer-file=...`), on a silent sound track: a headset on Bluetooth had played 729 ms
+  one second after each new stream, and the picture froze for 0.29 s, 1.0 to 1.3 s after
+  every open and after every play of media opened paused. The same headset on its USB dongle
+  and an HDMI output had played 980 to 990 ms: one picture shown a frame longer. A seek and a
+  resume after 3 s start the same stream again, and stepped 15 to 40 ms on Bluetooth; after a
+  pause of 15 s one resume of two froze. With another stream already running on the device, a
+  new one stepped 11 to 16 ms in 3 opens of 3. `--clock-master=monotonic` keeps the picture
+  smooth, but libVLC then empties the audio output one second in instead (`playback way too
+  late (201 ms): flushing buffers`). Master has the same code (read 2026-12-06). Separately, a
+  play of media opened paused starts the stream at once, up to 80 ms before the time its first
+  block was given for: the clock steps forward 20 to 77 ms and 1 to 4 pictures are dropped as
+  too late in the first tenth of a second; that step is unchanged.
+  libVLC is left as it is, and the backend keeps a slow output awake instead
+  (`keep_awake.rs`): a silent stream of its own on Windows' default output, in an audio
+  session the volume mixer does not show, started before libVLC's sound and ended 30 s after
+  a pause, a stop or the end. Every start of that stream is timed. It stays only on an output
+  that took 60 ms or longer to play one since the backend started, and an open or a play
+  waits for such an output until it is awake, 1 s at most; on any other output they wait for
+  the 2 to 3 ms it takes to ask Windows which output is the default. Measured on the
+  Bluetooth headset with the stream running: a play of media opened paused stepped 11 to
+  12 ms in 3 of 3, and second and later opens 17 ms at most. **Not measured on a slow output
+  at rest**: the first open with the wait, and a play after the stream ended. Another program
+  kept the headset awake when those were due, so that path ran only with every output
+  treated as slow (the 12 real tests pass so, and a play 40 s after a pause timed the output
+  again, waited 25 to 34 ms and showed 6 pictures in every tenth of a second). Not covered:
+  an output not yet found slow, which freezes the picture that once (the backend times the
+  output when it starts, so this takes an output that another program kept awake then), and
+  a default output that changes while media plays. The stream follows Windows' default
+  output because this backend's sound does; when the backend can pick an output, the stream
+  has to follow that choice.
+- **`:start-time` moves where libVLC counts from, so the backend doesn't use it.** This
+  nightly adds the start time to every later seek (`ControlSetTime` and `ControlSetPosition`
+  in `src/input/input.c`) and reports the media as that much shorter, while its positions
+  still count from the beginning: a 70 s file opened at 20 s said it was 50 s long, a seek to
+  10 s played from 30 s, and a seek to 60 s ended the file. Media that starts somewhere is
+  opened without the option, and a seek is ordered right after `libvlc_media_player_play`
+  (`Worker::start_from` in `control.rs`), exact as libVLC's own start is. libVLC carries its
+  orders out after the first read of the file, before it has enough to show or sound, which
+  is also where its own start seek happens: the states come in the same order, and the first
+  picture as soon (measured 2026-12-06: 0.26 s after `Opening` against 0.25 s). `:start-paused`
+  is kept: libVLC applies it when its first buffering ends, after the seek. libVLC reports no
+  position until the media plays, so the backend reports the start position itself: media
+  restored paused at 20 s showed 0:00, and a seek by ten seconds went to 0:10 (which the
+  `:start-time` fault turned into 0:30, the right place by accident).
+- **Stepping back is fragile**: `libvlc_media_player_previous_frame` on media opened paused
+  that never played reports buffering and paused in turn without end, and a plain resume
+  after a step back skips about a second ahead. Not fixed; after a seek while paused the seek
+  before the resume covers it.
 - The track list empties one track at a time while a media stops; the backend stops reading
   it once the media begins to stop.
 - libVLC's counters (`libvlc_media_get_stats`) stay readable after the media ended. The

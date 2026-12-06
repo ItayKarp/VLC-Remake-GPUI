@@ -61,6 +61,7 @@ mod position;
 mod preflight;
 pub mod preview;
 pub mod recording;
+mod repeats;
 pub mod shutdown;
 pub mod sidecar;
 pub mod state;

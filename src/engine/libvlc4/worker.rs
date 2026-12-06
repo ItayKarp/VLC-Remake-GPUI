@@ -6,10 +6,11 @@ use std::ffi::CString;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::api::{Instance, LibVlc, Media, MediaPlayer};
 use super::events::Shared;
+use super::keep_awake::KeepAwake;
 use super::output::{Notice, Output};
 use super::recover::PlayerSettings;
 use super::types::MediaStats;
@@ -88,6 +89,8 @@ pub struct Worker {
     pub(super) had_tracks: bool,
     /// The speed, volume and mute the media player was told.
     pub(super) settings: PlayerSettings,
+    /// Keeps a slow sound output awake while media is loaded.
+    pub(super) keep_awake: KeepAwake,
 }
 
 impl Worker {
@@ -98,6 +101,7 @@ impl Worker {
         handles: Handles,
         shared: Arc<Shared>,
         output: Arc<Output>,
+        keep_awake: KeepAwake,
     ) -> Self {
         Self {
             vlc,
@@ -109,6 +113,7 @@ impl Worker {
             media_options: MediaOptions::default(),
             had_tracks: false,
             settings: PlayerSettings::default(),
+            keep_awake,
         }
     }
 
@@ -118,7 +123,11 @@ impl Worker {
     pub fn run(mut self, inbox: &Receiver<Message>) {
         while let Some(message) = self.next_message(inbox) {
             match message {
-                Message::Command(command) => self.execute(command),
+                Message::Command(command) => {
+                    self.execute(command);
+                    // What it changed shows in the pictures after it, also while paused.
+                    self.shared.repeats.changed(Instant::now());
+                }
                 Message::Refresh(what) => self.refresh(what),
                 Message::Ended(generation) => self.ended(generation),
                 Message::Failed(generation) => self.failed(generation),
@@ -156,6 +165,11 @@ impl Worker {
     /// `start` says, as open `generation`.
     pub(super) fn open(&mut self, source: Source, start: Start, generation: Generation) {
         self.log_counters();
+        // First: a slow sound output then wakes while the media before stops
+        // (`keep_awake.rs`).
+        if self.media_options.audio {
+            self.keep_awake.wake();
+        }
         // The media before reports its stop under its own generation.
         self.stop_and_wait();
         *self.shared.generation.lock().unwrap_or_else(PoisonError::into_inner) = generation;
@@ -173,7 +187,13 @@ impl Worker {
             self.shared.send(BackendEvent::State(PlaybackState::Error(ErrorKind::OpenFailed)));
             return;
         }
+        self.keep_awake.wait();
         self.start_playing();
+        self.start_from(start.at);
+        if start.paused {
+            // Media that opens paused lets the sound output rest as a pause does.
+            self.keep_awake.rest();
+        }
     }
 
     /// Asks libVLC to stop and waits until it has, [`STOP_LIMIT`] at most.
@@ -238,6 +258,7 @@ impl Worker {
     }
 
     fn ended(&self, generation: Generation) {
+        self.keep_awake.rest();
         self.blank_unless_playing();
         self.write_counters();
         let state = if self.had_tracks {
@@ -249,6 +270,7 @@ impl Worker {
     }
 
     fn failed(&self, generation: Generation) {
+        self.keep_awake.rest();
         self.blank_unless_playing();
         let started = self.shared.started.load(Ordering::Relaxed);
         let kind = failure::classify(self.source.as_ref(), started);

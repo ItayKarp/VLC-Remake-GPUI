@@ -107,6 +107,7 @@ use self::vmem::Vmem;
 use self::worker::{Message, Worker};
 use super::audio::AudioConfig;
 use super::backend::{Command, CommandQueue, EventSender};
+use super::repeats::Repeats;
 use super::subtitle_style::SubtitleStyle;
 use super::values::Generation;
 use super::video::VideoSink;
@@ -173,7 +174,8 @@ impl LibVlcBackend {
         let mut setup = audio::arguments(audio);
         setup.extend(subtitle_style::arguments(subtitles));
         let handles = new_handles(&vlc, video.is_some(), &setup)?;
-        let video = video.map(|sink| Arc::new(Vmem::new(sink)));
+        let repeats = Arc::<Repeats>::default();
+        let video = video.map(|sink| Arc::new(Vmem::new(sink, repeats.clone())));
         if let Some(vmem) = &video {
             vmem::install(&vlc, handles.player, vmem);
         }
@@ -188,6 +190,7 @@ impl LibVlcBackend {
             switching: AtomicBool::new(false),
             holding: AtomicBool::new(false),
             audible: AtomicBool::new(false),
+            repeats,
         });
         let thread = thread::Builder::new()
             .name("libvlc-worker".into())

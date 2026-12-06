@@ -4,6 +4,10 @@
 //! when the output opens, then `lock`, a copy of the decoded picture into our planes, `unlock`
 //! and `display` per picture, and `cleanup` when the output closes. They only talk to the sink,
 //! and to the worker once a picture it waits for shows, and never call libVLC.
+//!
+//! A picture the window wouldn't show, one identical to the picture before ([`SamePictures`]),
+//! or one that repeats a paused picture ([`Repeats`]), is written like any other and then not
+//! displayed: libVLC copies it out either way.
 
 use std::ffi::{c_char, c_uint, c_void};
 use std::slice;
@@ -12,9 +16,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use super::api::{LibVlc, MediaPlayer};
-use super::repeats::Repeats;
+use super::repeats::Repeats as SamePictures;
 use crate::engine::hdr::{ToneMap, ToneMappingSink};
 use crate::engine::media_info::VideoSize;
+use crate::engine::repeats::Repeats;
 use crate::engine::video::{Format, MAX_PLANES, VideoSink};
 
 /// What libVLC's opaque pointer points at: the sink, tone-mapping HDR when asked (S7.5), and
@@ -29,18 +34,21 @@ pub struct Vmem {
     /// What to do once the next picture shows (`hold.rs`).
     next_picture: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Finds the pictures libVLC draws again unchanged, which aren't shown (S9.3.2).
-    repeats: Repeats,
+    same: SamePictures,
+    /// Which of the pictures libVLC finishes while paused are worth displaying.
+    repeats: Arc<Repeats>,
 }
 
 impl Vmem {
-    /// A bridge to `sink`.
-    pub fn new(sink: Arc<dyn VideoSink>) -> Self {
+    /// A bridge to `sink`, displaying the pictures `repeats` admits.
+    pub fn new(sink: Arc<dyn VideoSink>, repeats: Arc<Repeats>) -> Self {
         Self {
             sink: ToneMappingSink::new(sink),
             display: Mutex::new(None),
             transposed: AtomicBool::new(false),
             next_picture: Mutex::new(None),
-            repeats: Repeats::default(),
+            same: SamePictures::default(),
+            repeats,
         }
     }
 
@@ -101,6 +109,18 @@ impl Vmem {
         let display = display.map(|size| VideoSize { width: size.height, height: size.width });
         ((proposed.1, proposed.0), display)
     }
+
+    /// The picture libVLC wrote is due at `now`: displays it, unless the window wouldn't show
+    /// it, or it is the picture before drawn again, or it repeats a paused picture the window
+    /// has.
+    fn picture_due(&self, now: Instant) {
+        if !self.sink.is_wanted() {
+            // The window hasn't had this picture: the next one is new to it.
+            self.repeats.changed(now);
+        } else if !self.same.is_repeat() && self.repeats.admits(now) {
+            self.sink.display();
+        }
+    }
 }
 
 /// Routes `player`'s video into `vmem`, which must outlive the player (the worker releases the
@@ -149,12 +169,14 @@ unsafe extern "C" fn on_format(
             ..Format::default()
         };
         let proposed = (format.width, format.height);
+        // A new video output: its first picture is new, whatever it shows.
+        vmem.repeats.changed(Instant::now());
         if !vmem.sink.setup(&mut format) {
             tracing::warn!("vmem: the sink refused {}x{}", proposed.0, proposed.1);
             return 0;
         }
         log_format(proposed, &format);
-        vmem.repeats.set_format(&format);
+        vmem.same.set_format(&format);
         *chroma.cast::<[u8; 4]>() = format.chroma;
         *width = format.width;
         *height = format.height;
@@ -180,7 +202,7 @@ fn log_format(proposed: (c_uint, c_uint), format: &Format) {
 unsafe extern "C" fn on_cleanup(opaque: *mut c_void) {
     // SAFETY: `opaque` is the pointer `install` registered.
     let vmem = unsafe { vmem(opaque) };
-    vmem.repeats.reset();
+    vmem.same.reset();
     vmem.sink.cleanup();
 }
 
@@ -190,7 +212,7 @@ unsafe extern "C" fn on_lock(opaque: *mut c_void, planes: *mut *mut c_void) -> *
         let vmem = vmem(opaque);
         let planes = &mut *planes.cast::<[*mut c_void; MAX_PLANES]>();
         vmem.sink.lock(planes);
-        vmem.repeats.locked(planes);
+        vmem.same.locked(planes);
     }
     std::ptr::null_mut()
 }
@@ -199,18 +221,88 @@ unsafe extern "C" fn on_unlock(opaque: *mut c_void, _picture: *mut c_void, _: *c
     // SAFETY: `opaque` is the pointer `install` registered.
     let vmem = unsafe { vmem(opaque) };
     // Before the sink unlocks, while the planes are still the picture's.
-    vmem.repeats.written(Instant::now());
+    vmem.same.written(Instant::now());
     vmem.sink.unlock();
 }
 
 unsafe extern "C" fn on_display(opaque: *mut c_void, _picture: *mut c_void) {
     // SAFETY: `opaque` is the pointer `install` registered.
     let vmem = unsafe { vmem(opaque) };
-    if !vmem.repeats.is_repeat() {
-        vmem.sink.display();
-    }
+    vmem.picture_due(Instant::now());
     let then = vmem.next_picture.lock().unwrap_or_else(PoisonError::into_inner).take();
     if let Some(then) = then {
         then();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU32;
+    use std::time::Duration;
+
+    use super::*;
+
+    /// libVLC's own pace while paused.
+    const REPEAT: Duration = Duration::from_millis(80);
+
+    /// Counts the pictures displayed, and says whether its window shows them.
+    #[derive(Default)]
+    struct Counting {
+        displayed: AtomicU32,
+        hidden: AtomicBool,
+    }
+
+    impl Counting {
+        fn displayed(&self) -> u32 {
+            self.displayed.load(Ordering::Relaxed)
+        }
+    }
+
+    impl VideoSink for Counting {
+        fn setup(&self, _: &mut Format) -> bool {
+            true
+        }
+        fn lock(&self, _: &mut [*mut c_void; MAX_PLANES]) {}
+        fn unlock(&self) {}
+        fn display(&self) {
+            self.displayed.fetch_add(1, Ordering::Relaxed);
+        }
+        fn cleanup(&self) {}
+        fn is_wanted(&self) -> bool {
+            !self.hidden.load(Ordering::Relaxed)
+        }
+    }
+
+    /// A bridge to a counting sink, for media paused at `start`.
+    fn paused(start: Instant) -> (Arc<Counting>, Vmem) {
+        let sink = Arc::new(Counting::default());
+        let repeats = Arc::new(Repeats::default());
+        repeats.set_paused(true, start);
+        (sink.clone(), Vmem::new(sink, repeats))
+    }
+
+    #[test]
+    fn a_repeat_of_a_paused_picture_is_not_displayed() {
+        let start = Instant::now();
+        let (sink, vmem) = paused(start);
+        let quiet = start + Duration::from_secs(60);
+        vmem.picture_due(quiet);
+        vmem.picture_due(quiet + REPEAT);
+        vmem.picture_due(quiet + REPEAT * 2);
+        assert_eq!(sink.displayed(), 1);
+    }
+
+    #[test]
+    fn a_window_that_shows_again_gets_the_next_picture() {
+        let start = Instant::now();
+        let (sink, vmem) = paused(start);
+        let quiet = start + Duration::from_secs(60);
+        vmem.picture_due(quiet);
+        sink.hidden.store(true, Ordering::Relaxed);
+        vmem.picture_due(quiet + REPEAT);
+        assert_eq!(sink.displayed(), 1, "a hidden window takes none");
+        sink.hidden.store(false, Ordering::Relaxed);
+        vmem.picture_due(quiet + REPEAT * 2);
+        assert_eq!(sink.displayed(), 2);
     }
 }

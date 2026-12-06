@@ -125,7 +125,8 @@ impl Grabber {
         // An error means the grabber is gone; nobody is left to tell.
         let notify = Box::new(move || drop(shown.send(Signal::Picture)));
         let sink = Arc::new(FrameSink::new(settings.bounds, notify));
-        let vmem = Arc::new(Vmem::new(sink.clone()));
+        // The grabber takes every picture: it keeps no account of what may repeat.
+        let vmem = Arc::new(Vmem::new(sink.clone(), Arc::default()));
         vmem::install(&vlc, player, &vmem);
         let callback = Box::new(sender);
         let data: *mut c_void = std::ptr::from_ref::<Sender<Signal>>(&callback).cast_mut().cast();
