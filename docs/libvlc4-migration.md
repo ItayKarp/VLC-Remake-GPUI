@@ -37,6 +37,15 @@ the choice is made once, first thing in `main` (`engine::prepare_environment`,
 - `RVLC_LIBVLC=3` keeps libVLC 3 even where a libVLC 4 runtime is found.
 - `RVLC_LIBVLC4_ARGS` adds libVLC arguments to the instance (`--verbose=2`), for measuring and
   debugging until stage 3 brings the settings' options over.
+- The nightly's ZIP has no plugin cache (`plugins/plugins.dat`). Without one, libVLC loads all
+  410 plugin libraries when the first instance of a process starts: 0.1 s with the files in
+  memory, 8 s after a restart. With one it takes 20 ms. So the first instance in a runtime
+  without a cache starts with `--reset-plugins-cache`, and libVLC writes it
+  (`engine/libvlc4/start.rs`). A runtime in a folder the app can't write to stays without one:
+  a packaged runtime must ship its cache (stage 8).
+- The backend's worker thread starts libVLC and the Direct3D 11 device, so the window never
+  waits for them; an open made meanwhile is carried out once they are up. When they can't
+  start, every open fails with "VLC's playback engine couldn't be loaded".
 
 **In a libVLC 4 process, everything that still needs libVLC 3 is unavailable**, through the
 fallbacks those parts already have for a missing libVLC: tags and covers, queue lengths, the
@@ -211,6 +220,9 @@ arrives through the Direct3D 11 callbacks, then port `visualizer.rs`'s variables
 - Machines without a Direct3D 11 GPU (remote desktop, virtual machines): the backend then
   fails to start, and nothing falls back to libVLC 3 within the process.
 - Packaging the pinned nightly (size, licence texts, the `libvlc4` folder), CI smoke tests.
+  The package must hold the plugin cache: run the nightly's `vlc-cache-gen plugins` on the
+  files as they are installed, since the cache names each plugin's size and time (ADR 0001,
+  S1.1.4).
 - Removing libVLC 3 from the Windows build once stages 3 to 7 are done.
 
 **Later.** macOS and Linux: libVLC 4's Metal and OpenGL outputs and GPUI's side of them.
@@ -224,3 +236,8 @@ signature or struct goes unnoticed and corrupts memory. For every new nightly:
 2. Update `api.rs`, `types.rs` and the layout tests for what changed.
 3. Run the ignored smoke tests and the format corpus.
 4. Change the commit named at the top of this file and in `api.rs`.
+
+Unpack the nightly into an empty folder, or delete the old `plugins/plugins.dat`. libVLC
+loads every plugin whose size or time differs from the cache's (as slow as having no cache,
+with one "stale plugins cache" error a plugin), and a new cache is written only when there is
+none. A slow start shows in the log: "libvlc4: libVLC started in … ms".
