@@ -105,6 +105,10 @@ impl VideoSink for PixelBufferSink {
         self.state().writing = None;
         self.slot.clear();
     }
+
+    fn is_wanted(&self) -> bool {
+        self.slot.is_accepting()
+    }
 }
 
 /// A pool of IOSurface-backed, Metal-compatible full-range NV12 buffers, the only format GPUI's

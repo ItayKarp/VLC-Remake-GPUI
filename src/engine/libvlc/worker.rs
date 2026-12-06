@@ -172,7 +172,11 @@ impl Worker {
     pub fn run(mut self, inbox: &Receiver<Message>) {
         while let Some(message) = self.next_message(inbox) {
             match message {
-                Message::Command(command) => self.execute(command),
+                Message::Command(command) => {
+                    self.execute(command);
+                    // What it changed shows in the pictures after it, also while paused.
+                    self.shared.repeats.changed(Instant::now());
+                }
                 Message::Refresh(what) => self.refresh(what),
                 Message::Ended => self.ended(),
                 Message::Failed => self.failed(),

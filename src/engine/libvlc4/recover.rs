@@ -54,7 +54,7 @@ impl Worker {
         tracing::warn!("libvlc4: the Direct3D device was lost; making a new one");
         let at = Duration::from_micros(self.shared.position.load(Ordering::Relaxed).max(0) as u64);
         let resume = self.shared.is_live().then(|| self.source.clone()).flatten();
-        let paused = self.shared.paused.load(Ordering::Relaxed);
+        let paused = self.shared.pause.is_paused();
         self.shared.reopening.store(resume.is_some(), Ordering::Relaxed);
         self.stop_and_wait();
         match (self.replace_player(), resume) {

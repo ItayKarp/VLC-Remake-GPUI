@@ -22,6 +22,7 @@ use super::types::{
     RenderConfig, ReportSize, SetupDeviceConfig, SetupDeviceInfo, TRANSFER_SRGB,
 };
 use crate::engine::media_info::VideoSize;
+use crate::engine::repeats::Repeats;
 use crate::engine::video::{PictureSource, SharedPicture, TextureSink};
 
 /// The longest libVLC's video thread waits for a texture nobody reads before drawing into one
@@ -38,6 +39,8 @@ pub struct Output {
     size: Arc<RenderSize>,
     screen: Arc<Screen>,
     presenter: Presenter,
+    /// Which of the pictures libVLC finishes while paused are worth showing.
+    repeats: Arc<Repeats>,
     /// Tells the worker what it must act on.
     notify: Arc<dyn Fn(Notice) + Send + Sync>,
     /// Whether the worker was told of the device's loss; once per device.
@@ -68,10 +71,11 @@ impl PictureSource for Held {
 }
 
 impl Output {
-    /// An output with a device of its own, showing through `sink` and telling the worker what
-    /// to act on through `notify`.
+    /// An output with a device of its own, showing through `sink` the pictures `repeats`
+    /// admits, and telling the worker what to act on through `notify`.
     pub fn new(
         sink: Arc<dyn TextureSink>,
+        repeats: Arc<Repeats>,
         notify: impl Fn(Notice) + Send + Sync + 'static,
     ) -> Result<Arc<Self>> {
         let screen = Arc::new(Screen::new(sink));
@@ -83,6 +87,7 @@ impl Output {
             size: Arc::new(RenderSize::new(move || size_due(Notice::SizeDue))),
             presenter: Presenter::start(screen.clone())?,
             screen,
+            repeats,
             notify,
             loss_told: AtomicBool::new(false),
         }))
@@ -167,6 +172,8 @@ impl Output {
             .map(|_| device.create_target(width.max(1), height.max(1)))
             .collect::<Result<Vec<_>>>()?;
         *self.ring() = Ring::new(targets);
+        // The next picture has another size, whatever it shows.
+        self.repeats.changed(Instant::now());
         Ok(())
     }
 
@@ -181,7 +188,8 @@ impl Output {
         resized.is_ok()
     }
 
-    /// libVLC finished drawing a picture: queues it to be shown and moves libVLC on.
+    /// libVLC finished drawing a picture: has it shown, unless it repeats a paused picture
+    /// the window has, and moves libVLC on.
     fn picture_finished(&self) {
         let device = self.device();
         if device.is_lost() {
@@ -191,21 +199,30 @@ impl Output {
             return;
         }
         let Some(target) = self.ring().drawing().cloned() else { return };
+        let now = Instant::now();
         // Nobody looks at a hidden window, and a picture still shaped like the video before
         // would show stretched: such pictures are drawn over, unseen.
-        let fits = self.size.fits(target.width, target.height, Instant::now());
-        if fits && self.screen.is_wanted() {
-            match device.mark() {
-                Ok(mark) => self.presenter.submit(Finished {
-                    picture: self.picture(target),
-                    device,
-                    mark,
-                    epoch: self.screen.epoch(),
-                }),
-                Err(error) => tracing::warn!("libvlc4: a picture can't be shown: {error:#}"),
-            }
+        let fits = self.size.fits(target.width, target.height, now);
+        if !fits || !self.screen.is_wanted() {
+            // The window hasn't had this picture: the next one is new to it.
+            self.repeats.changed(now);
+        } else if self.repeats.admits(now) {
+            self.show(device, target);
         }
         self.move_on();
+    }
+
+    /// Queues `target`, which `device` just drew, to be shown once the GPU has drawn it.
+    fn show(&self, device: Arc<Device>, target: Arc<Target>) {
+        match device.mark() {
+            Ok(mark) => self.presenter.submit(Finished {
+                picture: self.picture(target),
+                device,
+                mark,
+                epoch: self.screen.epoch(),
+            }),
+            Err(error) => tracing::warn!("libvlc4: a picture can't be shown: {error:#}"),
+        }
     }
 
     fn picture(&self, target: Arc<Target>) -> SharedPicture {

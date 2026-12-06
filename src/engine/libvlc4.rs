@@ -14,19 +14,25 @@
 //!   size it renders at ([`render_size`]) and the thread that shows finished pictures
 //!   ([`presenter`]).
 //! - [`fine_timer`] keeps Windows' timers fine while media plays, so pictures aren't late.
+//! - [`keep_awake`] keeps a sound output that is slow to start awake while media is loaded,
+//!   with a silent stream of its own ([`silent_stream`]); [`audio_session`] asks Windows
+//!   whether libVLC's sound runs.
 //! - [`thumbnail`] grabs pictures for the library's thumbnails and the seek bar's preview
 //!   strip: single ones through libVLC 4's parser ([`parser_types`]), many of one file with a
 //!   player of their own ([`scrub`]) whose pictures are read back from the GPU ([`readback`]).
 
 mod api;
+mod audio_session;
 mod control;
 mod d3d;
 mod events;
 #[cfg(test)]
 mod events_tests;
 mod fine_timer;
+mod keep_awake;
 mod output;
 mod parser_types;
+mod pause;
 mod presenter;
 mod query;
 mod readback;
@@ -35,6 +41,7 @@ mod render_size;
 mod ring;
 pub mod runtime;
 mod scrub;
+mod silent_stream;
 mod start;
 #[cfg(test)]
 mod tests;

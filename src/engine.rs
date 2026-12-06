@@ -46,6 +46,7 @@ pub mod player;
 mod position;
 mod preflight;
 pub mod preview;
+mod repeats;
 pub mod shutdown;
 pub mod sidecar;
 pub mod state;

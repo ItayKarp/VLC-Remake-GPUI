@@ -137,6 +137,10 @@ impl VideoSink for ToneMappingSink {
         drop(state);
         self.inner.cleanup();
     }
+
+    fn is_wanted(&self) -> bool {
+        self.inner.is_wanted()
+    }
 }
 
 impl Active {

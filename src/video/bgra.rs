@@ -56,7 +56,8 @@ impl VideoSink for BgraSink {
         let mut state = self.state();
         let len = (state.width * state.height * BYTES_PER_PIXEL) as usize;
         // A buffer per frame: the `RenderImage` takes ownership of it, so nothing is recycled.
-        // A frame the hidden window won't take keeps its buffer for the next one.
+        // A picture that isn't displayed (the window is hidden, or it repeats a paused
+        // picture) keeps its buffer for the next one.
         let mut buffer = state.writing.take().filter(|old| old.len() == len);
         let buffer = buffer.get_or_insert_with(|| vec![0_u8; len]);
         planes[0] = buffer.as_mut_ptr().cast();
@@ -81,5 +82,9 @@ impl VideoSink for BgraSink {
     fn cleanup(&self) {
         self.state().writing = None;
         self.slot.clear();
+    }
+
+    fn is_wanted(&self) -> bool {
+        self.slot.is_accepting()
     }
 }

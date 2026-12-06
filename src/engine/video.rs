@@ -59,6 +59,11 @@ pub trait VideoSink: Send + Sync {
     fn display(&self);
     /// The video output closed (stop, end, a new media, or a track change): nothing shows now.
     fn cleanup(&self);
+    /// Whether displayed pictures are shown; the backend may skip `display` for ones that
+    /// aren't.
+    fn is_wanted(&self) -> bool {
+        true
+    }
 }
 
 /// Where a backend delivers video: decoded pictures in CPU memory, or, on Windows with libVLC

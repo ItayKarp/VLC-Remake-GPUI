@@ -99,8 +99,8 @@ impl Scrubber {
         let jumped = !self.over;
         let mut picture = if jumped { self.jump(at) } else { self.start(at) };
         if picture.is_none() && jumped && self.over {
-            // The player ended under the jump: one that has read to the file's end answers a
-            // seek that way. Opened again at the time, it plays from there.
+            // The player ended under the jump: it played to the file's end as the jump came.
+            // Opened again at the time, it plays from there.
             picture = self.start(at);
         }
         self.reader

@@ -4,12 +4,13 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError, mpsc};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::{Duration, Instant};
 
 use super::api::Event;
 use super::worker::{Message, Refresh};
 use crate::engine::backend::{BackendEvent, EventSender};
+use crate::engine::repeats::Repeats;
 use crate::engine::state::{ErrorKind, PlaybackState};
 use crate::engine::values::Generation;
 
@@ -88,6 +89,8 @@ pub struct Shared {
     /// Whether the media's time moved since it opened, it was reopened or its audio track
     /// changed: its audio is decoding, and a visualizer given now takes (`visualizer.rs`).
     pub audible: AtomicBool,
+    /// Which pictures are worth displaying while paused; the video output asks it.
+    pub repeats: Arc<Repeats>,
 }
 
 impl Shared {
@@ -110,7 +113,21 @@ impl Shared {
         let _ = self.worker.send(message);
     }
 
+    /// Tells [`Self::repeats`] what an event of `kind` means for the picture: any event may
+    /// come with a changed one, and libVLC repeats its picture from `PAUSED` until it
+    /// reports another state.
+    fn note_picture(&self, kind: i32, now: Instant) {
+        match kind {
+            PAUSED => self.repeats.set_paused(true, now),
+            OPENING | PLAYING | STOPPED | END_REACHED | ENCOUNTERED_ERROR => {
+                self.repeats.set_paused(false, now);
+            }
+            _ => self.repeats.changed(now),
+        }
+    }
+
     fn handle(&self, event: &Event) {
+        self.note_picture(event.kind, Instant::now());
         // SAFETY (for every union read below): libVLC fills the member that matches `kind`,
         // and each read here matches it (`libvlc_events.h`).
         let switching = self.switching.load(Ordering::Relaxed);
@@ -210,6 +227,40 @@ pub unsafe extern "C" fn on_event(event: *const Event, data: *mut c_void) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::backend;
+
+    /// A `Shared` nobody listens to.
+    fn shared() -> Shared {
+        let (events, _player) = backend::channel();
+        let (worker, _inbox) = mpsc::channel();
+        Shared {
+            events,
+            worker,
+            generation: Mutex::new(Generation::default()),
+            started: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            seeking: AtomicBool::new(false),
+            switching: AtomicBool::new(false),
+            holding: AtomicBool::new(false),
+            audible: AtomicBool::new(false),
+            repeats: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn libvlc_repeats_its_picture_from_paused_until_another_state() {
+        let shared = shared();
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        shared.note_picture(PAUSED, start);
+        // Buffering after a seek and a track change are no states: libVLC is still paused.
+        shared.note_picture(BUFFERING, after(100));
+        shared.note_picture(ES_SELECTED, after(200));
+        assert!(shared.repeats.is_paused());
+        assert_eq!(shared.repeats.last_change(), Some(after(200)));
+        shared.note_picture(PLAYING, after(300));
+        assert!(!shared.repeats.is_paused());
+    }
 
     #[test]
     fn unknown_lengths_are_none() {

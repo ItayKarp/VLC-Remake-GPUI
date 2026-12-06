@@ -5,17 +5,19 @@
 
 use std::ffi::{c_char, c_double, c_float, c_int, c_uint, c_void};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
-use std::sync::{Condvar, Mutex, PoisonError, mpsc};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
+use std::time::{Duration, Instant};
 
 use super::api::Media;
 use super::fine_timer::FineTimers;
+use super::pause::Pause;
 use super::types::{
     CAPABILITY_PAUSE, CAPABILITY_SEEK, PlayerCallbacks, STATE_ERROR, STATE_OPENING, STATE_PAUSED,
     STATE_PLAYING, STATE_STOPPED, STOPPING_EOS, STOPPING_ERROR,
 };
 use super::worker::{Message, Refresh};
 use crate::engine::backend::{BackendEvent, EventSender};
+use crate::engine::repeats::Repeats;
 use crate::engine::state::PlaybackState;
 use crate::engine::values::Generation;
 
@@ -38,8 +40,9 @@ pub struct Shared {
     pub generation: Mutex<Generation>,
     /// Whether this open has reached `Playing` or `Paused`.
     pub started: AtomicBool,
-    /// Whether libVLC last reported `Paused`, to return there after buffering.
-    pub paused: AtomicBool,
+    /// Whether the player counts as paused, to return there after buffering, and what a seek
+    /// does to it then.
+    pub pause: Pause,
     /// Whether a seek waits for libVLC's next position report to complete.
     pub seeking: AtomicBool,
     /// Whether a request to read the tracks again is already queued for the worker.
@@ -58,6 +61,8 @@ pub struct Shared {
     stopped: (Mutex<bool>, Condvar),
     /// Fine Windows timers, held while the media plays.
     pub fine_timers: FineTimers,
+    /// Which pictures are worth showing while paused; the video output asks it.
+    pub repeats: Arc<Repeats>,
 }
 
 impl Shared {
@@ -68,7 +73,7 @@ impl Shared {
             worker,
             generation: Mutex::new(Generation::default()),
             started: AtomicBool::new(false),
-            paused: AtomicBool::new(false),
+            pause: Pause::default(),
             seeking: AtomicBool::new(false),
             tracks_asked: AtomicBool::new(false),
             live: AtomicBool::new(false),
@@ -77,6 +82,7 @@ impl Shared {
             ending: AtomicU8::new(ENDING_BY_COMMAND),
             stopped: (Mutex::new(true), Condvar::new()),
             fine_timers: FineTimers::default(),
+            repeats: Arc::default(),
         }
     }
 
@@ -93,9 +99,10 @@ impl Shared {
     /// Forgets what the callbacks learned about the media before; the worker calls it once
     /// that media has stopped.
     pub fn forget_media(&self) {
-        for flag in [&self.started, &self.paused, &self.seeking, &self.tracks_asked] {
+        for flag in [&self.started, &self.seeking, &self.tracks_asked] {
             flag.store(false, Ordering::Relaxed);
         }
+        self.pause.forget();
         self.position.store(0, Ordering::Relaxed);
         self.ending.store(ENDING_BY_COMMAND, Ordering::Relaxed);
     }
@@ -116,6 +123,14 @@ impl Shared {
     /// Whether the media plays and isn't stopping yet.
     pub fn is_live(&self) -> bool {
         self.live.load(Ordering::Relaxed)
+    }
+
+    /// The worker is about to have the player play on. A `Playing` kept back during a seek
+    /// is passed on now.
+    pub fn playing_on(&self) {
+        if self.pause.playing_on() {
+            self.state(PlaybackState::Playing);
+        }
     }
 
     fn mark_stopped(&self) {
@@ -144,6 +159,7 @@ impl Shared {
 
     /// libVLC moved to the `libvlc_state_t` `state`.
     fn state_changed(&self, state: c_int) {
+        self.repeats.set_paused(state == STATE_PAUSED, Instant::now());
         match state {
             STATE_OPENING if self.reopening.load(Ordering::Relaxed) => {}
             STATE_OPENING => self.state(PlaybackState::Opening),
@@ -157,7 +173,9 @@ impl Shared {
     }
 
     fn playing(&self) {
-        self.paused.store(false, Ordering::Relaxed);
+        if !self.pause.playing() {
+            return;
+        }
         self.reopening.store(false, Ordering::Relaxed);
         // Not for a report that comes after the media began to stop.
         if self.is_live() {
@@ -173,7 +191,7 @@ impl Shared {
     /// Paused, which media opened with `start-paused` is before it ever plays: that counts as
     /// started too, so its tracks are read.
     fn paused(&self) {
-        self.paused.store(true, Ordering::Relaxed);
+        self.pause.paused();
         self.reopening.store(false, Ordering::Relaxed);
         // A picture that stays has no deadline to meet.
         self.fine_timers.release();
@@ -218,9 +236,10 @@ impl Shared {
         let percent = (fill * BUFFER_FULL).clamp(0.0, BUFFER_FULL);
         self.send(BackendEvent::Buffering(percent));
         if percent < BUFFER_FULL {
+            self.pause.buffering();
             self.state(PlaybackState::Buffering);
         } else if self.started.load(Ordering::Relaxed) {
-            let paused = self.paused.load(Ordering::Relaxed);
+            let paused = self.pause.is_paused();
             self.state(if paused { PlaybackState::Paused } else { PlaybackState::Playing });
         }
     }
@@ -231,6 +250,7 @@ impl Shared {
     }
 
     fn position(&self, micros: i64) {
+        self.pause.moved(Instant::now());
         self.position.store(micros, Ordering::Relaxed);
         self.send(BackendEvent::Position(Duration::from_micros(micros.max(0) as u64)));
         if self.seeking.swap(false, Ordering::Relaxed) {
@@ -251,13 +271,18 @@ pub fn micros(value: i64) -> Option<Duration> {
     (value > 0).then(|| Duration::from_micros(value as u64))
 }
 
+/// What a callback reports to. Any report may come with a changed picture, so each one has
+/// the pictures after it shown, also while paused ([`Repeats`]).
+///
 /// # Safety
 ///
 /// `opaque` is the pointer given to `libvlc_media_player_new`: a [`Shared`] the worker keeps
 /// alive until the player is released.
 unsafe fn shared<'a>(opaque: *mut c_void) -> &'a Shared {
     // SAFETY: the caller's promise.
-    unsafe { &*opaque.cast::<Shared>() }
+    let shared = unsafe { &*opaque.cast::<Shared>() };
+    shared.repeats.changed(Instant::now());
+    shared
 }
 
 /// SAFETY (every callback below): libVLC passes the opaque pointer the player was created

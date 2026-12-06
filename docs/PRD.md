@@ -2023,7 +2023,7 @@ Design facts the stories rely on (from `docs/ui/settings/**`):
 
 **Subtasks**
 - [ ] S9.3.1 Profile with GPUI's frame timing and track the budgets in CI on reference hardware.
-- [ ] S9.3.2 Fix redraw loops: there should be no repaint while nothing changes (watch out for the 15 Hz position tick while paused).
+- [ ] S9.3.2 Fix redraw loops: there should be no repaint while nothing changes (watch out for the 15 Hz position tick while paused). *(Partly done, measured 2026-12-06 on Windows with a 1080p60 file opened paused. The position tick was not the cause: no position arrives while paused. libVLC draws a paused picture again every 80 ms, and each one was shown and the window repainted, 13 to 14 times a second. Now a paused picture is shown only within a second of something that may have changed it (a command, a report from libVLC, a new video output, a window shown again) and otherwise once a second (`engine/repeats.rs`): 1 repaint a second, and 9.7% of a processor core down to 3.7% on libVLC 4, 13.8% down to 7.2% on libVLC 3. On libVLC 4 each paused picture also kept the presenter thread asking the GPU for its whole 50 ms; asked with a flush, the GPU answers within 5 ms (`engine/libvlc4/d3d.rs`). Left: GPUI on Windows wakes the UI thread on every vsync also when nothing is drawn, about 3% of a core for any open window, minimized too; and libVLC 3 still converts its paused picture 12 times a second, about 5% of a core. Not measured on macOS or Linux.)*
 
 ### S9.4 — Packaging and distribution
 

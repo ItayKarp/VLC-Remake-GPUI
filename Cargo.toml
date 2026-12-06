@@ -97,10 +97,12 @@ zbus = { version = "5", default-features = false, features = ["blocking-api", "a
 libc = "0.2"
 
 # The libVLC 4 backend's Direct3D 11 device and the textures it shares with GPUI's
-# (`engine/libvlc4/d3d.rs`), and the timer resolution while it plays. The version must match
+# (`engine/libvlc4/d3d.rs`), the timer resolution while it plays, the audio sessions that say
+# whether its sound runs (`engine/libvlc4/audio_session.rs`) and the silent stream that keeps
+# a slow sound output awake (`engine/libvlc4/silent_stream.rs`). The version must match
 # GPUI's.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D10", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Media", "Win32_Security"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D10", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Media", "Win32_Media_Audio", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

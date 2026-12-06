@@ -79,14 +79,14 @@ fn many_pictures_come_from_a_player_and_show_the_times_asked() {
     // player from the start, at the exact times.
     let settings = GrabSettings { bounds: BOUNDS, slack: KEYFRAME_SLACK };
     let mut grabber = LibVlc4Thumbnails::new(settings);
-    // The same times twice, out of order as a strip is made and reached from different times.
-    // 65 s is near the 70 s file's end: the player ends under the jump after it.
+    // The same times twice, out of order as a strip is made and reached from different times,
+    // one of them near the 70 s file's end.
     let (first, second) = ([5, 45, 25, 65, 15, 55, 35, 10], [35, 10, 65, 5, 55, 25, 45, 15]);
     let (once, again) = (played(&mut grabber, &first), played(&mut grabber, &second));
     // A time's two pictures are within a few frames of each other, so more alike than it and
     // the picture shown before it: one from before the jump, or of a keyframe seconds away,
     // would be as unlike as those. The test card changes much from frame to frame (the two
-    // come out at 0.5 to 0.7 of the others), so the totals are compared, not each time.
+    // come out at 0.4 to 0.55 of the others), so the totals are compared, not each time.
     let (mut near, mut far) = (0, 0);
     for (index, (at, picture)) in first.iter().zip(&once).enumerate().skip(1) {
         let same_time = &again[second.iter().position(|time| time == at).expect("asked twice")];
