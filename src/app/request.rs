@@ -37,6 +37,11 @@ pub struct OpenRequest {
     pub placement: Placement,
     /// Switch the main window to fullscreen (`--fullscreen`).
     pub fullscreen: bool,
+    /// Whether launches that belong with this one may still arrive (S0.6.1): each file of a
+    /// selection in the file manager comes as a launch of its own. What only a file opened
+    /// alone does then waits until the main window hears that the launches settled. Set by
+    /// the running app (`instance/batch.rs`), so it isn't forwarded.
+    pub gathering: bool,
 }
 
 impl OpenRequest {
@@ -109,7 +114,7 @@ mod tests {
     }
 
     fn enqueue(items: Vec<Media>) -> OpenRequest {
-        OpenRequest { items, placement: Placement::Enqueue, fullscreen: false }
+        OpenRequest::placed(items, Placement::Enqueue)
     }
 
     #[test]

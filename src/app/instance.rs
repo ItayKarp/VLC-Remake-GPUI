@@ -3,7 +3,7 @@
 //!
 //! Everything here runs before GPUI starts. Forwarded launches (and macOS "open
 //! these files" events) arrive in the [`Inbox`], which the UI drains
-//! (`app::open::receive`).
+//! (`app::open`).
 
 pub mod batch;
 mod client;

@@ -5,11 +5,20 @@
 use std::collections::HashSet;
 
 use super::{Current, Entry, EntryId, Queue};
+use crate::app::media::Media;
 
 impl Queue {
     /// The index of the entry `id`, if it is queued. O(n).
     pub fn index_of(&self, id: EntryId) -> Option<usize> {
         self.entries.iter().position(|entry| entry.id == id)
+    }
+
+    /// Adds `before` right before the entry `id` and `after` right after it: the rest of an
+    /// opened file's folder, around the file (S3.1.3). Does nothing when the entry is gone.
+    pub fn surround(&mut self, id: EntryId, before: Vec<Media>, after: Vec<Media>) {
+        let Some(index) = self.index_of(id) else { return };
+        self.insert_at(index + 1, after);
+        self.insert_at(index, before);
     }
 
     /// Removes the entries in `ids`; returns how many were queued. Removing the current one

@@ -1,13 +1,15 @@
-//! Handling launches that arrive while the app runs (S0.6.1, S0.6.3): files from a
-//! second launch, and macOS "open these files" events.
+//! Handling launches (S0.6.1, S0.6.3): the one this process was started with, files
+//! from a second launch, and macOS "open these files" events.
 //!
-//! Launches are batched ([`batch`]), then go to the main window. While onboarding
-//! is showing they wait in [`PendingOpen`] and open when it hands off.
-
-use std::time::Instant;
+//! A launch goes to the main window as soon as it arrives. Launches that arrive
+//! together are told apart from separate ones ([`batch`](super::instance::batch)):
+//! the first opens, the ones that follow are added to it, and once none came for
+//! [`BATCH_WINDOW`] the main window hears that they settled. While onboarding is
+//! showing they wait in [`PendingOpen`] and open when it hands off.
 
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
+use futures::future::{self, Either};
 use gpui::{App, AsyncApp, Global};
 
 use super::instance::batch::{BATCH_WINDOW, Batcher};
@@ -23,36 +25,63 @@ struct PendingOpen(Option<OpenRequest>);
 
 impl Global for PendingOpen {}
 
+/// What the inbox brings next.
+enum Arrival {
+    /// A launch to open.
+    Launch(Incoming),
+    /// None came for [`BATCH_WINDOW`] after the last one.
+    Quiet,
+    /// Nothing can post launches any more.
+    Closed,
+}
+
+/// Opens the first window for `launch`, which this process was started with, and
+/// from then on takes the launches that arrive in the inbox.
+pub fn start(launch: &Launch, inbox: InboxReceiver, cx: &mut App) {
+    let mut batcher = Batcher::default();
+    // Launches forwarded while this one starts up belong with it.
+    let launch = batcher.place(launch.clone());
+    super::open_initial_window(&launch, cx);
+    receive(inbox, batcher, cx);
+}
+
 /// Drains the inbox on the UI thread for as long as the app runs.
-pub fn receive(inbox: InboxReceiver, cx: &mut App) {
+fn receive(inbox: InboxReceiver, mut batcher: Batcher, cx: &mut App) {
     inbox.mark_running();
     let mut receiver = inbox.receiver;
     cx.spawn(async move |cx: &mut AsyncApp| {
-        let mut batcher = Batcher::new(Instant::now());
-        while let Some(first) = receiver.next().await {
-            let first_arrival = Instant::now();
-            let batch = collect_batch(first, &mut receiver, cx).await;
-            let launch = batcher.combine(batch, first_arrival, Instant::now());
-            cx.update(|cx| deliver(launch, cx));
+        loop {
+            match next_arrival(&mut receiver, batcher.is_gathering(), cx).await {
+                Arrival::Launch(incoming) => {
+                    let launch = batcher.place(take(incoming));
+                    cx.update(|cx| deliver(launch, cx));
+                }
+                Arrival::Quiet => {
+                    batcher.settle();
+                    cx.update(settled);
+                }
+                Arrival::Closed => break,
+            }
         }
     })
     .detach();
 }
 
-/// Waits until launches stop arriving, so a multi-file selection opens as one.
-async fn collect_batch(
-    first: Incoming,
+/// Waits for the next launch. While the one before is `gathering`, the wait ends
+/// after [`BATCH_WINDOW`] without one.
+async fn next_arrival(
     receiver: &mut UnboundedReceiver<Incoming>,
+    gathering: bool,
     cx: &AsyncApp,
-) -> Vec<Launch> {
-    let mut batch = vec![take(first)];
-    loop {
-        cx.background_executor().timer(BATCH_WINDOW).await;
-        let before = batch.len();
-        batch.extend(std::iter::from_fn(|| receiver.try_recv().ok()).map(take));
-        if batch.len() == before {
-            return batch;
-        }
+) -> Arrival {
+    let launch = |incoming: Option<Incoming>| incoming.map_or(Arrival::Closed, Arrival::Launch);
+    if !gathering {
+        return launch(receiver.next().await);
+    }
+    let quiet = cx.background_executor().timer(BATCH_WINDOW);
+    match future::select(receiver.next(), quiet).await {
+        Either::Left((incoming, _)) => launch(incoming),
+        Either::Right(_) => Arrival::Quiet,
     }
 }
 
@@ -69,6 +98,14 @@ fn deliver(launch: Launch, cx: &mut App) {
         StartScreen::Onboarding => super::run_setup_again(super::preferred_display(cx), cx),
         StartScreen::Gallery => super::open_initial_window(&launch, cx),
         StartScreen::Auto => open(launch.open, cx),
+    }
+}
+
+/// Tells the main window that the launches which arrived together are all in.
+fn settled(cx: &mut App) {
+    let main = cx.windows().iter().find_map(gpui::AnyWindowHandle::downcast::<MainWindow>);
+    if let Some(main) = main {
+        main.update(cx, |main, _, cx| main.launches_settled(cx)).ok();
     }
 }
 
@@ -105,11 +142,12 @@ fn handed_over(mut request: OpenRequest, add: bool) -> OpenRequest {
 }
 
 /// Keeps `request` until onboarding hands off to the main window: launches and files
-/// dropped onto onboarding (S1.3.2) wait there.
-pub fn queue(request: OpenRequest, cx: &mut App) {
+/// dropped onto onboarding (S1.3.2) wait there. By then the launches have settled.
+pub fn queue(mut request: OpenRequest, cx: &mut App) {
     if request.is_empty() {
         return;
     }
+    request.gathering = false;
     let pending = cx.default_global::<PendingOpen>();
     pending.0 = Some(match pending.0.take() {
         Some(earlier) => earlier.then(request),

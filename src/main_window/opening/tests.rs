@@ -107,3 +107,49 @@ fn a_cancelled_open_plays_nothing(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(queued(cx), Vec::<String>::new());
 }
+
+/// The order opens are queued in, on the jobs alone.
+mod jobs {
+    use std::path::PathBuf;
+
+    use super::super::*;
+
+    fn job(id: u64) -> Job {
+        Job {
+            id,
+            target: Target::Placed(Placement::Enqueue),
+            cancel: Cancel::default(),
+            label: SharedString::default(),
+            resolved: None,
+            _task: Task::ready(()),
+        }
+    }
+
+    fn resolved(name: &str) -> Resolved {
+        Resolved { media: vec![Media::File(PathBuf::from(name))], ..Resolved::default() }
+    }
+
+    /// The names of what `jobs` queues when job `id` resolves to `outcome`.
+    fn queued(jobs: &mut Jobs, id: u64, outcome: Option<Resolved>) -> Vec<String> {
+        let ready = jobs.finished(id, outcome);
+        ready.iter().flat_map(|(_, resolved)| &resolved.media).map(Media::display_name).collect()
+    }
+
+    #[test]
+    fn opens_are_queued_in_the_order_they_were_made() {
+        let mut jobs = Jobs { running: vec![job(1), job(2), job(3)], ..Jobs::default() };
+        assert_eq!(queued(&mut jobs, 2, Some(resolved("b"))), Vec::<String>::new());
+        assert_eq!(queued(&mut jobs, 3, Some(resolved("c"))), Vec::<String>::new());
+        assert_eq!(jobs.running.len(), 3, "the later ones wait for the first");
+        assert_eq!(queued(&mut jobs, 1, Some(resolved("a"))), ["a", "b", "c"]);
+        assert!(jobs.running.is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_open_holds_nothing_back() {
+        let mut jobs = Jobs { running: vec![job(1), job(2)], ..Jobs::default() };
+        assert_eq!(queued(&mut jobs, 2, Some(resolved("b"))), Vec::<String>::new());
+        assert_eq!(queued(&mut jobs, 1, None), ["b"]);
+        assert_eq!(queued(&mut jobs, 7, Some(resolved("gone"))), Vec::<String>::new());
+    }
+}

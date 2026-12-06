@@ -96,7 +96,8 @@ fn decode(body: &[u8]) -> io::Result<Launch> {
     let fullscreen = cursor.byte()? != 0;
     let count = cursor.length()?;
     let items = (0..count).map(|_| cursor.item()).collect::<io::Result<_>>()?;
-    Ok(Launch { start, open: OpenRequest { items, placement, fullscreen }, ..Launch::default() })
+    let open = OpenRequest { items, placement, fullscreen, ..OpenRequest::default() };
+    Ok(Launch { start, open, ..Launch::default() })
 }
 
 fn put_len(out: &mut Vec<u8>, len: usize) {
@@ -167,6 +168,7 @@ mod tests {
                 ],
                 placement: Placement::Enqueue,
                 fullscreen: true,
+                ..OpenRequest::default()
             },
             ..Launch::default()
         };

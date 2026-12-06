@@ -8,10 +8,10 @@ use gpui::{
 
 use super::NewPlaylistDialog;
 use crate::app::media::Media;
-use crate::opening::resolve::{self, Options};
+use crate::opening::resolve;
 use crate::opening::scan::Subfolders;
 use crate::opening::{Cancel, Resolved};
-use crate::settings::{self, QueueSiblings};
+use crate::settings;
 
 /// The additions still resolving. Dropping it stops them.
 #[derive(Default)]
@@ -83,18 +83,15 @@ impl NewPlaylistDialog {
         if items.is_empty() {
             return;
         }
-        let prefs = &settings::get(cx).prefs;
-        let options = Options {
-            subfolders: Subfolders::from_setting(prefs.library.include_subfolders),
-            siblings: QueueSiblings::Never,
-        };
+        let include = settings::get(cx).prefs.library.include_subfolders;
+        let subfolders = Subfolders::from_setting(include);
         let cancel = Cancel::default();
         let job_cancel = cancel.clone();
         let id = self.adding.next_id;
         self.adding.next_id += 1;
         let task = cx.spawn_in(window, async move |this, cx| {
-            let resolved =
-                cx.background_spawn(async move { resolve::resolve(items, options, &job_cancel) });
+            let resolved = cx
+                .background_spawn(async move { resolve::resolve(items, subfolders, &job_cancel) });
             let resolved = resolved.await;
             this.update(cx, |this, cx| this.finish_adding(id, resolved, cx)).ok();
         });

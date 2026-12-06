@@ -130,7 +130,7 @@ impl Scrubber {
         let (media, generation) = (self.media.clone(), self.generation);
         let before = self.caught.count();
         if let Some(backend) = &mut self.backend {
-            backend.open(&media, Start { at, paused: false }, generation);
+            backend.open(&media, Start { at, paused: false, stream: None }, generation);
         }
         self.wait_for(before + TAKEN, OPEN_TIMEOUT)
     }

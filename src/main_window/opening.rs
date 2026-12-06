@@ -4,11 +4,14 @@
 //!
 //! Opened items replace the queue; Add to Queue (`--enqueue`, Shift+drop) appends them, and Play
 //! Next puts them after the current item (S3.1.2). One file opened in place of the queue brings
-//! its folder along when Settings say so (S3.1.3).
+//! its folder along when Settings say so (S3.1.3), once it plays ([`folder`]).
 //!
 //! While items resolve (a large folder, a sleeping network drive), the window shows
 //! "Opening…" with a Cancel button. Opening something new in place of the queue cancels what
-//! is still resolving; adding to the queue doesn't.
+//! is still resolving; adding to the queue doesn't. What was opened first is queued first,
+//! however long each open takes to resolve.
+
+mod folder;
 
 use gpui::{
     ClipboardEntry, Context, Div, ExternalPaths, PathPromptOptions, SharedString, Task, Window,
@@ -19,11 +22,10 @@ use super::MainWindow;
 use crate::app::media::Media;
 use crate::app::request::{OpenRequest, Placement};
 use crate::keymap::actions::{OpenFile, OpenFolder, OpenFromClipboard};
-use crate::opening::resolve::Options;
 use crate::opening::scan::Subfolders;
 use crate::opening::{self, Cancel, Resolved, paste, recent};
 use crate::queue::EntryId;
-use crate::settings::{self, QueueSiblings};
+use crate::settings;
 use crate::ui::toast::{Level, Toast};
 
 /// Where resolved items go in the queue.
@@ -43,6 +45,8 @@ pub(super) struct Job {
     cancel: Cancel,
     /// What is being opened, for "Opening …".
     pub(super) label: SharedString,
+    /// What it resolved to, while an open from before it is still resolving.
+    resolved: Option<Resolved>,
     _task: Task<()>,
 }
 
@@ -51,6 +55,8 @@ pub(super) struct Job {
 pub(super) struct Jobs {
     /// The opens still resolving, oldest first.
     pub(super) running: Vec<Job>,
+    /// The file opened alone, until its folder is queued around it (S3.1.3).
+    folder: folder::Folder,
     last_id: u64,
 }
 
@@ -59,6 +65,23 @@ impl Jobs {
     fn next_id(&mut self) -> u64 {
         self.last_id += 1;
         self.last_id
+    }
+
+    /// Takes in what job `id` resolved to (`None` when it was cancelled) and returns what goes
+    /// in the queue now, oldest open first. An open waits for the ones before it: the files of
+    /// one selection arrive as opens of their own (S0.6.1), and each resolves in its own time.
+    fn finished(&mut self, id: u64, resolved: Option<Resolved>) -> Vec<(Target, Resolved)> {
+        let Some(index) = self.running.iter().position(|job| job.id == id) else {
+            return Vec::new();
+        };
+        match resolved {
+            Some(resolved) => self.running[index].resolved = Some(resolved),
+            None => {
+                self.running.remove(index);
+            }
+        }
+        let ready = self.running.iter().take_while(|job| job.resolved.is_some()).count();
+        self.running.drain(..ready).filter_map(|job| Some((job.target, job.resolved?))).collect()
     }
 }
 
@@ -97,6 +120,9 @@ impl MainWindow {
         crate::perf::opening();
         if request.placement == Placement::Replace {
             self.cancel_opening(cx);
+            self.jobs.folder = folder::Folder::Opening { gathering: request.gathering };
+        } else if request.gathering {
+            self.jobs.folder.joined();
         }
         self.resolve_into(request.items, Target::Placed(request.placement), window, cx);
     }
@@ -112,39 +138,31 @@ impl MainWindow {
         let cancel = Cancel::default();
         let id = self.jobs.next_id();
         let label = job_label(&items);
-        let options = Self::resolve_options(target, cx);
+        let include = settings::get(cx).prefs.library.include_subfolders;
+        let subfolders = Subfolders::from_setting(include);
         let job_cancel = cancel.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let resolved = cx.background_spawn(async move {
-                opening::resolve::resolve(items, options, &job_cancel)
+                opening::resolve::resolve(items, subfolders, &job_cancel)
             });
             let resolved = resolved.await;
             this.update_in(cx, |this, window, cx| this.finish_job(id, resolved, window, cx)).ok();
         });
-        self.jobs.running.push(Job { id, target, cancel, label, _task: task });
+        self.jobs.running.push(Job { id, target, cancel, label, resolved: None, _task: task });
         cx.notify();
     }
 
-    /// How to read folders, from the settings. Only an open that replaces the queue brings a
-    /// file's folder along: adding one file to the queue means that file.
-    fn resolve_options(target: Target, cx: &Context<Self>) -> Options {
-        let prefs = &settings::get(cx).prefs;
-        let siblings = match target {
-            Target::Placed(Placement::Replace) => prefs.player.queue_siblings,
-            _ => QueueSiblings::Never,
-        };
-        Options { subfolders: Subfolders::from_setting(prefs.library.include_subfolders), siblings }
-    }
-
-    /// Stops resolving every pending open.
+    /// Stops resolving every pending open, and reading a folder for the last one.
     pub(super) fn cancel_opening(&mut self, cx: &mut Context<Self>) {
         for job in self.jobs.running.drain(..) {
             job.cancel.cancel();
         }
+        self.jobs.folder.cancel();
         cx.notify();
     }
 
-    /// Plays what job `id` resolved to, unless it was cancelled meanwhile.
+    /// Takes in what job `id` resolved to, unless it was cancelled meanwhile, and plays what
+    /// is due.
     fn finish_job(
         &mut self,
         id: u64,
@@ -152,20 +170,29 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.jobs.running.iter().position(|job| job.id == id) else {
-            return;
-        };
-        let job = self.jobs.running.remove(index);
+        for (target, resolved) in self.jobs.finished(id, resolved) {
+            self.opened(target, resolved, window, cx);
+        }
         cx.notify();
-        let (Some(mut resolved), target) = (resolved, job.target) else {
-            return;
-        };
+    }
+
+    /// Plays what an open resolved to at `target`, and says what it left out.
+    fn opened(
+        &mut self,
+        target: Target,
+        mut resolved: Resolved,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.report(&resolved, cx);
         recent::record(&resolved.opened, cx);
         if !resolved.media.is_empty() {
             self.play_resolved(&mut resolved, target, window, cx);
         }
         self.attach_subtitles(&resolved.subtitles, cx);
+        if target == Target::Placed(Placement::Replace) {
+            self.replaced_with(resolved.alone, cx);
+        }
     }
 
     /// Tells the user what was left out and what couldn't be read.
