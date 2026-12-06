@@ -73,7 +73,8 @@ pub struct Scrubber {
 
 impl Scrubber {
     /// A player for the video at `path`, grabbing as `settings` say. The file is opened by
-    /// the first picture asked for.
+    /// the first picture asked for. The player's libVLC starts on its own thread: one that
+    /// can't start gives no pictures.
     pub fn open(path: &Path, settings: GrabSettings) -> Result<Self> {
         let reader = Reader::new()?;
         let (sender, events) = backend::channel();

@@ -20,6 +20,11 @@ pub const VERSION_ENV: &str = "RVLC_LIBVLC";
 const LIBVLC_3: &str = "3";
 /// The folder beside the executable a packaged app keeps the runtime in.
 const BUNDLED_FOLDER: &str = "libvlc4";
+/// The runtime's folder of plugins.
+const PLUGINS_FOLDER: &str = "plugins";
+/// libVLC's plugin cache, in the plugin folder: what each plugin holds, so that libVLC needn't
+/// load a plugin to know.
+const PLUGIN_CACHE: &str = "plugins.dat";
 
 /// What the process plays through, decided by [`prepare_environment`].
 enum Choice {
@@ -44,8 +49,22 @@ pub unsafe fn prepare_environment() -> bool {
     let choice = CHOICE.get_or_init(|| locate().map_or(Choice::Absent, |root| load(&root)));
     let Choice::Chosen(_, root) = choice else { return false };
     // SAFETY: the caller promises no other thread touches the environment now.
-    unsafe { env::set_var(PLUGIN_PATH_ENV, root.join("plugins")) };
+    unsafe { env::set_var(PLUGIN_PATH_ENV, root.join(PLUGINS_FOLDER)) };
     true
+}
+
+/// Whether the runtime the process plays through has no plugin cache, as the nightly's ZIP
+/// comes. libVLC then loads every plugin when its first instance starts, and writes a cache
+/// only when asked to.
+pub fn lacks_plugin_cache() -> bool {
+    match CHOICE.get() {
+        Some(Choice::Chosen(_, root)) => !holds_plugin_cache(root),
+        Some(Choice::Refused(..) | Choice::Absent) | None => false,
+    }
+}
+
+fn holds_plugin_cache(root: &Path) -> bool {
+    root.join(PLUGINS_FOLDER).join(PLUGIN_CACHE).is_file()
 }
 
 /// The loaded libVLC 4, when the process plays through it.
@@ -125,6 +144,18 @@ mod tests {
         assert!(!holds_runtime(&dir), "the core alone is not a runtime");
         fs::write(dir.join(LIBRARIES[1]), b"").unwrap();
         assert!(holds_runtime(&dir));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_runtime_holds_a_plugin_cache_once_the_file_is_in_its_plugin_folder() {
+        let dir = env::temp_dir().join(format!("rvlc-libvlc4-cache-{}", std::process::id()));
+        let plugins = dir.join(PLUGINS_FOLDER);
+        fs::create_dir_all(&plugins).unwrap();
+        fs::write(dir.join(PLUGIN_CACHE), b"").unwrap();
+        assert!(!holds_plugin_cache(&dir), "libVLC reads the cache in the plugin folder");
+        fs::write(plugins.join(PLUGIN_CACHE), b"").unwrap();
+        assert!(holds_plugin_cache(&dir));
         fs::remove_dir_all(&dir).unwrap();
     }
 

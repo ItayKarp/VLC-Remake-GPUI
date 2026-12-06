@@ -70,7 +70,7 @@ impl Worker {
     /// stays, on the lost device.
     fn replace_player(&mut self) -> Result<()> {
         let player =
-            super::new_player(&self.vlc, self.handles.instance, &self.shared, &self.output)?;
+            super::start::new_player(&self.vlc, self.handles.instance, &self.shared, &self.output)?;
         let old = std::mem::replace(&mut self.handles.player, player);
         // SAFETY: the old player is live and released once. Releasing it closes its video
         // output, so libVLC lets go of the lost device; the new player has opened none yet.

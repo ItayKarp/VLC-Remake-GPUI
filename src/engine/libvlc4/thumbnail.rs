@@ -193,7 +193,7 @@ unsafe impl Send for Grabber {}
 impl Grabber {
     fn new(settings: GrabSettings) -> Result<Self> {
         let Some(vlc) = super::runtime::chosen() else { bail!("no libVLC 4 runtime is loaded") };
-        let instance = super::new_instance(&vlc)?;
+        let instance = super::start::new_instance(&vlc)?;
         let config = ParserConfig {
             version: STRUCT_VERSION,
             parser_threads: 0,
