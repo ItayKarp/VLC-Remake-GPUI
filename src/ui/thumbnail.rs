@@ -3,9 +3,10 @@
 //! tile for video, a green music-note tile for a song without a cover (`sidebar-home`), and the
 //! playlist glyph for a playlist (`media_cards/playlist-*`).
 
-use gpui::{App, Div, Hsla, Window, div, img, prelude::*, px, rgb};
+use gpui::{App, Div, Hsla, Window, div, prelude::*, px, rgb};
 
 use super::icon::icon;
+use super::picture::Picture;
 use crate::assets::icons;
 use crate::db::thumbnails::SizeClass;
 use crate::library::thumbnail_cache;
@@ -104,7 +105,7 @@ impl RenderOnce for ThumbnailTile {
         let scale = scale_for(window.scale_factor());
         let path = self.thumbnail.as_ref().and_then(|t| t.path(self.class, scale));
         if let Some(path) = path {
-            return tile.child(img(path.to_path_buf()).size_full());
+            return tile.child(Picture::new(path).size_full());
         }
         let palette = theme::palette(window, cx);
         let dark = self.always_dark || palette.dark;

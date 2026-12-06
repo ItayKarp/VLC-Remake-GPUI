@@ -11,6 +11,7 @@ use crate::app::media::Media;
 use crate::db::thumbnails::SizeClass;
 use crate::effects;
 use crate::theme::text_px;
+use crate::ui::picture::Picture;
 use crate::ui::thumbnail::{Placeholder, ThumbnailTile};
 
 /// The cover's side as a share of the area's height (738 of 985 px in the design).
@@ -102,7 +103,7 @@ fn art(cover: &Lookup, side: f32) -> Div {
     let square = div().flex_none().size(px(side)).rounded(px(ART_RADIUS)).overflow_hidden();
     match cover {
         Lookup::Found(cover) => square.bg(black()).child(
-            img(cover.path.clone())
+            Picture::new(cover.path.clone())
                 .size_full()
                 .rounded(px(ART_RADIUS))
                 .object_fit(ObjectFit::Contain),
