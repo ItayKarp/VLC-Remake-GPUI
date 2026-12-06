@@ -100,6 +100,20 @@ fn play_next_with_nothing_current_appends() {
 }
 
 #[test]
+fn a_folder_goes_in_around_the_entry_it_belongs_to() {
+    let mut q = queue(&["e2", "later"]);
+    q.set_current(0);
+    let opened = q.entries()[0].id;
+    q.surround(opened, vec![file("e1")], vec![file("e3"), file("e4")]);
+    assert_eq!(names(&q), ["e1", "e2", "e3", "e4", "later"]);
+    assert_eq!(q.current_index(), Some(1), "the opened file stays current");
+    assert_eq!(next_under(&mut q, Repeat::Off), Some(2));
+    q.replace(vec![file("other")]);
+    q.surround(opened, vec![file("e1")], Vec::new());
+    assert_eq!(names(&q), ["other"], "its entry is gone");
+}
+
+#[test]
 fn the_same_file_twice_is_two_entries() {
     let mut q = queue(&["a", "a"]);
     let [first, second] = q.entries() else { panic!("two entries") };

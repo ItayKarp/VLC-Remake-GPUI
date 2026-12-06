@@ -96,13 +96,9 @@ pub fn start(launch: &Launch, role: Role, inbox: InboxReceiver, cx: &mut App) {
         }
         Role::Primary(server) => {
             cx.set_global(InstanceServer { _server: server });
-            open_initial_window(launch, cx);
-            open::receive(inbox, cx);
+            open::start(launch, inbox, cx);
         }
-        Role::Standalone | Role::Forwarded => {
-            open_initial_window(launch, cx);
-            open::receive(inbox, cx);
-        }
+        Role::Standalone | Role::Forwarded => open::start(launch, inbox, cx),
     }
 }
 
