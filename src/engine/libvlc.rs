@@ -38,7 +38,7 @@ mod enhance;
 mod enhance_tests;
 mod equalizer;
 mod events;
-mod failure;
+pub(super) mod failure;
 mod frame_sink;
 pub mod hardware;
 mod hdr;
@@ -90,7 +90,6 @@ mod vmem;
 pub mod waveform;
 mod worker;
 
-use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
@@ -98,27 +97,19 @@ use std::thread::{self, JoinHandle};
 use anyhow::{Context as _, Result, anyhow};
 
 use self::api::LibVlc;
+// Only the libVLC 4 backend, which exists on Windows only, uses it outside this module.
+#[cfg(target_os = "windows")]
+pub(super) use self::api::borrowed_string;
 use self::events::Shared;
 use self::instance::{ARGUMENTS, new_handles, new_instance};
 use self::runtime::{PLUGIN_PATH_ENV, Runtime};
 use self::vmem::Vmem;
 use self::worker::{Message, Worker};
-use super::audio::effects::AudioEffects;
-use super::audio::equalizer::Equalization;
-use super::audio::visualizer::VisualEffect;
-use super::audio::{AudioConfig, OutputDevice, SpeakerSetup, StereoMode};
-use super::backend::{Backend, Command, EventSender};
-use super::cast::{CastDeviceId, CastSetup};
-use super::colors::Colors;
-use super::hdr::HdrMode;
-use super::media_options::{MediaOptions, Picture, VideoFilters};
-use super::navigation::Navigation;
-use super::stream_out::StreamTarget;
+use super::audio::AudioConfig;
+use super::backend::{Command, CommandQueue, EventSender};
 use super::subtitle_style::SubtitleStyle;
-use super::tracks::{TrackId, TrackKind};
-use super::values::{BackendSeek, Generation, Offset, Rate, Start, StepDirection, Volume};
+use super::values::Generation;
 use super::video::VideoSink;
-use crate::app::media::Media;
 
 /// The libVLC library once something asked for it, or why it couldn't be loaded.
 static LIBRARY: OnceLock<Result<Arc<LibVlc>, String>> = OnceLock::new();
@@ -131,6 +122,11 @@ fn library() -> Result<Arc<LibVlc>> {
 
 /// Loads the libVLC this build runs with, or says why it couldn't.
 fn load() -> std::result::Result<Arc<LibVlc>, String> {
+    // A process holds one libVLC: the two versions' libraries carry the same names.
+    #[cfg(target_os = "windows")]
+    if super::libvlc4::is_chosen() {
+        return Err("this process plays through libVLC 4".to_owned());
+    }
     let runtime = Runtime::located();
     warn_without_plugin_path(runtime);
     let vlc = LibVlc::load(runtime).map_err(|error| format!("{error:#}"))?;
@@ -199,151 +195,15 @@ impl LibVlcBackend {
             .context("starting the libVLC worker thread")?;
         Ok(Self { worker: sender, thread: Some(thread) })
     }
+}
 
+impl CommandQueue for LibVlcBackend {
     fn send(&self, command: Command) {
         // An error means the worker is gone (shut down); commands are then ignored.
         let _ = self.worker.send(Message::Command(command));
     }
-}
 
-impl Backend for LibVlcBackend {
-    fn open(&mut self, media: &Media, start: Start, generation: Generation) {
-        self.send(Command::Open { media: media.clone(), start, generation });
-    }
-
-    fn play(&mut self) {
-        self.send(Command::Play);
-    }
-
-    fn pause(&mut self) {
-        self.send(Command::Pause);
-    }
-
-    fn stop(&mut self) {
-        self.send(Command::Stop);
-    }
-
-    fn seek(&mut self, to: BackendSeek) {
-        self.send(Command::Seek(to));
-    }
-
-    fn frame_step(&mut self, direction: StepDirection) {
-        self.send(Command::FrameStep(direction));
-    }
-
-    fn set_rate(&mut self, rate: Rate) {
-        self.send(Command::SetRate(rate));
-    }
-
-    fn set_volume(&mut self, volume: Volume) {
-        self.send(Command::SetVolume(volume));
-    }
-
-    fn set_mute(&mut self, muted: bool) {
-        self.send(Command::SetMute(muted));
-    }
-
-    fn select_track(&mut self, kind: TrackKind, track: Option<TrackId>) {
-        self.send(Command::SelectTrack(kind, track));
-    }
-
-    fn set_audio_delay(&mut self, delay: Offset) {
-        self.send(Command::SetAudioDelay(delay));
-    }
-
-    fn set_subtitle_delay(&mut self, delay: Offset) {
-        self.send(Command::SetSubtitleDelay(delay));
-    }
-
-    fn add_subtitle(&mut self, path: &Path) {
-        self.send(Command::AddSubtitle(path.to_path_buf()));
-    }
-
-    fn load_subtitle(&mut self, path: &Path) {
-        self.send(Command::LoadSubtitle(path.to_path_buf()));
-    }
-
-    fn add_audio(&mut self, path: &Path) {
-        self.send(Command::AddAudio(path.to_path_buf()));
-    }
-
-    fn set_audio_device(&mut self, device: &OutputDevice) {
-        self.send(Command::SetAudioDevice(device.clone()));
-    }
-
-    fn refresh_audio_devices(&mut self) {
-        self.send(Command::RefreshAudioDevices);
-    }
-
-    fn set_speaker_setup(&mut self, setup: SpeakerSetup) {
-        self.send(Command::SetSpeakerSetup(setup));
-    }
-
-    fn set_stereo_mode(&mut self, mode: StereoMode) {
-        self.send(Command::SetStereoMode(mode));
-    }
-
-    fn play_test_tone(&mut self) {
-        self.send(Command::PlayTestTone);
-    }
-
-    fn set_visualizer(&mut self, effect: Option<VisualEffect>) {
-        self.send(Command::SetVisualizer(effect));
-    }
-
-    fn set_media_options(&mut self, options: &MediaOptions) {
-        self.send(Command::SetMediaOptions(options.clone()));
-    }
-
-    fn set_equalizer(&mut self, equalizer: Option<Equalization>) {
-        self.send(Command::SetEqualizer(equalizer));
-    }
-
-    fn set_audio_effects(&mut self, effects: AudioEffects) {
-        self.send(Command::SetAudioEffects(effects));
-    }
-
-    fn set_picture(&mut self, picture: Option<Picture>) {
-        self.send(Command::SetPicture(picture));
-    }
-
-    fn set_video_filters(&mut self, filters: VideoFilters) {
-        self.send(Command::SetVideoFilters(filters));
-    }
-
-    fn set_colors(&mut self, colors: Colors) {
-        self.send(Command::SetColors(colors));
-    }
-
-    fn set_hdr_mode(&mut self, mode: HdrMode) {
-        self.send(Command::SetHdrMode(mode));
-    }
-
-    fn record(&mut self, folder: Option<&Path>) {
-        self.send(Command::Record(folder.map(Path::to_path_buf)));
-    }
-
-    fn navigate(&mut self, to: Navigation) {
-        self.send(Command::Navigate(to));
-    }
-
-    fn set_cast_setup(&mut self, setup: CastSetup) {
-        self.send(Command::SetCastSetup(setup));
-    }
-
-    fn cast(&mut self, device: Option<CastDeviceId>) {
-        self.send(Command::Cast(device));
-    }
-
-    fn stream(&mut self, target: Option<StreamTarget>) {
-        self.send(Command::Stream(target));
-    }
-
-    fn read_statistics(&mut self) {
-        self.send(Command::ReadStatistics);
-    }
-
-    fn shut_down(mut self: Box<Self>) {
+    fn finish(mut self: Box<Self>) {
         let _ = self.worker.send(Message::Shutdown);
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
