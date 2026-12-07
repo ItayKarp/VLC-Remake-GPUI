@@ -7,7 +7,7 @@ use super::super::def::{ApplyMode, Condition, Control, SettingDef};
 use super::super::value::{number, toggle};
 use crate::settings::registry::Category;
 
-const PREVIEWS: (Category, &str) = (Category::Performance, "Seek Previews");
+const PREVIEWS: (Category, &str) = (Category::Performance, tr_noop!("Seek Previews"));
 
 /// The keys the rows below depend on.
 const PREVIEWS_KEY: &str = "performance.seek_previews";
@@ -20,30 +20,30 @@ pub(in crate::settings::registry) static ENTRIES: &[SettingDef] = &[
     SettingDef::new(
         PREVIEWS_KEY,
         PREVIEWS,
-        "Seek bar previews",
+        tr_noop!("Seek bar previews"),
         Control::Toggle,
         toggle!(prefs.performance.previews.enabled),
     )
-    .info(
+    .info(tr_noop!(
         "Shows a picture of the video above the seek bar where you point. The pictures are made \
-         in the background the first time a video plays and kept, a few megabytes a film. Off \
-         shows the time alone and makes none.",
-    )
+             in the background the first time a video plays and kept, a few megabytes a film. Off \
+             shows the time alone and makes none."
+    ))
     .applies(ApplyMode::NextMedia)
     .advanced()
     .keywords(&["thumbnail", "hover", "scrub", "storyboard", "trickplay", "preview strip"]),
     SettingDef::new(
         FAST_KEY,
         PREVIEWS,
-        "Make previews with FFmpeg",
+        tr_noop!("Make previews with FFmpeg"),
         Control::Toggle,
         toggle!(prefs.performance.previews.ffmpeg),
     )
-    .info(
+    .info(tr_noop!(
         "Makes a film's preview pictures with FFmpeg when it is installed with VLC or on this \
-         computer, in a few seconds. Without it, or for files it can't read, VLC's own decoder \
-         makes them, which takes longer. Turn it off if the previews look wrong.",
-    )
+             computer, in a few seconds. Without it, or for files it can't read, VLC's own decoder \
+             makes them, which takes longer. Turn it off if the previews look wrong."
+    ))
     .depends_on(PREVIEWS_KEY, Condition::IsOn)
     .applies(ApplyMode::NextMedia)
     .advanced()
@@ -51,15 +51,15 @@ pub(in crate::settings::registry) static ENTRIES: &[SettingDef] = &[
     SettingDef::new(
         "performance.preview_workers",
         PREVIEWS,
-        "Preview workers",
+        tr_noop!("Preview workers"),
         Control::Number { unit: "" },
         number!(u32: prefs.performance.previews.workers),
     )
-    .info(
+    .info(tr_noop!(
         "How many copies of FFmpeg make preview pictures at once. 0 chooses for this computer, \
-         up to 4. More finish sooner and use more memory and CPU while they run; fewer if the \
-         video stutters when it starts.",
-    )
+             up to 4. More finish sooner and use more memory and CPU while they run; fewer if the \
+             video stutters when it starts."
+    ))
     .range(0., MAX_WORKERS, 1.)
     .depends_on(FAST_KEY, Condition::IsOn)
     .applies(ApplyMode::NextMedia)

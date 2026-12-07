@@ -2769,6 +2769,10 @@ msgstr ""
 msgid "How loud the reverberation is."
 msgstr ""
 
+#: src/settings/registry/entries/previews.rs
+msgid "How many copies of FFmpeg make preview pictures at once. 0 chooses for this computer, up to 4. More finish sooner and use more memory and CPU while they run; fewer if the video stutters when it starts."
+msgstr ""
+
 #: src/settings/registry/entries/privacy.rs
 msgid "How many files and streams the Open Recent menu lists. 0 lists none."
 msgstr ""
@@ -2786,7 +2790,7 @@ msgid "How many shades each of red, green and blue keeps: fewer is flatter."
 msgstr ""
 
 #: src/settings/registry/entries/performance.rs
-msgid "How many threads decode video. 0 lets VLC choose for this computer."
+msgid "How many threads decode video. 0 lets VLC choose for this computer, up to 6. Fewer threads use less memory with 4K video; too few and it stutters."
 msgstr ""
 
 #: src/settings/registry/entries/recording.rs
@@ -3456,6 +3460,14 @@ msgstr ""
 
 #: src/app/screens.rs
 msgid "Main screen ({width} × {height})"
+msgstr ""
+
+#: src/settings/registry/entries/previews.rs
+msgid "Make previews with FFmpeg"
+msgstr ""
+
+#: src/settings/registry/entries/previews.rs
+msgid "Makes a film's preview pictures with FFmpeg when it is installed with VLC or on this computer, in a few seconds. Without it, or for files it can't read, VLC's own decoder makes them, which takes longer. Turn it off if the previews look wrong."
 msgstr ""
 
 #: src/settings/registry/entries/audio_sections.rs
@@ -4817,6 +4829,10 @@ msgstr ""
 msgid "Press a shortcut…"
 msgstr ""
 
+#: src/settings/registry/entries/previews.rs
+msgid "Preview workers"
+msgstr ""
+
 #: src/main_window/customize/units.rs
 #: src/tray.rs
 #: src/ui/player_overlay.rs
@@ -5560,8 +5576,16 @@ msgstr ""
 msgid "Seek Backward / Forward"
 msgstr ""
 
+#: src/settings/registry/entries/previews.rs
+msgid "Seek Previews"
+msgstr ""
+
 #: src/keymap/commands.rs
 msgid "Seek backward"
+msgstr ""
+
+#: src/settings/registry/entries/previews.rs
+msgid "Seek bar previews"
 msgstr ""
 
 #: src/keymap/commands.rs
@@ -5830,6 +5854,10 @@ msgstr ""
 
 #: src/settings/registry/entries/interface.rs
 msgid "Shows VLC's icon with a menu to play or pause, skip, show VLC or quit, even while its window is hidden."
+msgstr ""
+
+#: src/settings/registry/entries/previews.rs
+msgid "Shows a picture of the video above the seek bar where you point. The pictures are made in the background the first time a video plays and kept, a few megabytes a film. Off shows the time alone and makes none."
 msgstr ""
 
 #: src/settings/registry/entries/interface.rs
