@@ -215,6 +215,7 @@ fn make_executable(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps, reason = "same signature as the Unix one, which can fail")]
 fn make_executable(_: &Path) -> io::Result<()> {
     Ok(())
 }

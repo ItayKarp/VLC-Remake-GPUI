@@ -64,7 +64,14 @@ impl InstancePaths {
     /// names, so another account must not be able to send one, even when the socket sits in a
     /// shared temp folder. Windows keeps pipes apart per user and session by name and by the
     /// pipe's default security.
-    #[cfg_attr(not(unix), allow(clippy::unused_self, reason = "pipes have no file mode"))]
+    #[cfg_attr(
+        not(unix),
+        allow(
+            clippy::unused_self,
+            clippy::unnecessary_wraps,
+            reason = "pipes have no file mode to set, which can fail on Unix"
+        )
+    )]
     pub fn restrict_socket(&self) -> io::Result<()> {
         #[cfg(unix)]
         {

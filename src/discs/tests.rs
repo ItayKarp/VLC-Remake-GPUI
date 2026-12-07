@@ -2,6 +2,7 @@ use std::fs;
 
 use super::*;
 
+#[cfg(unix)]
 fn drive(name: &str, device: &str, mount: Option<&str>) -> Disc {
     Disc {
         name: name.into(),
@@ -15,6 +16,7 @@ fn request(disc: &Disc, kind: DiscKind) -> Request<'_> {
     Request { disc, kind, menus: true, title: None, chapter: None }
 }
 
+#[cfg(unix)]
 fn only_device(media: &[Media]) -> &Device {
     match media {
         [Media::Device(device)] => device,

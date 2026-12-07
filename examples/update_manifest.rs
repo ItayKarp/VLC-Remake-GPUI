@@ -174,6 +174,7 @@ fn restrict(file: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps, reason = "same signature as the Unix one, which can fail")]
 fn restrict(_: &Path) -> io::Result<()> {
     Ok(())
 }

@@ -68,11 +68,11 @@ pub fn resident_bytes() -> Option<u64> {
     None
 }
 
-#[cfg(test)]
+// Memory and CPU time are only measured on macOS and Linux.
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
     use super::*;
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn this_process_uses_some_memory_and_cpu() {
         assert!(resident_bytes().is_some_and(|bytes| bytes > 1_000_000));
