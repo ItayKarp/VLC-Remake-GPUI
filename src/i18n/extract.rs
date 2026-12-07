@@ -72,14 +72,14 @@ fn literal(text: &str) -> Option<(String, &str)> {
 }
 
 /// Reads an escape after its backslash into `value`; a line continuation skips the newline
-/// and the indentation after it.
+/// and the indentation after it, also before a Windows newline (`\r\n`), as Rust's does.
 fn escape(chars: &mut std::str::CharIndices<'_>, value: &mut String) -> Option<()> {
     match chars.next()?.1 {
         'n' => value.push('\n'),
         't' => value.push('\t'),
         'r' => value.push('\r'),
         '0' => value.push('\0'),
-        '\n' => {
+        '\r' | '\n' => {
             let rest = chars.as_str();
             let skipped = rest.len() - rest.trim_start().len();
             for _ in 0..rest[..skipped].chars().count() {
@@ -190,7 +190,8 @@ fn the_template_lists_every_marked_string() {
         fs::write(&path, &fresh).expect("the template can be written");
         return;
     }
-    let saved = fs::read_to_string(&path).unwrap_or_default();
+    // Git may check the template out with Windows newlines.
+    let saved = fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
     assert!(
         saved == fresh,
         "{TEMPLATE} is stale: run `{UPDATE}=1 cargo test i18n::extract` and commit the result"
@@ -218,4 +219,12 @@ fn literals_escapes_and_every_macro_are_read() {
     );
     let plural = &messages[&(None, "{count} item".to_owned())].plural;
     assert_eq!(plural.as_deref(), Some("{count} items"));
+}
+
+#[test]
+fn a_line_continuation_before_a_windows_newline_is_skipped() {
+    let mut messages = Messages::new();
+    collect("tr!(\"one \\\r\n    two\");", "x.rs", &mut messages);
+    let keys: Vec<_> = messages.keys().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(keys, ["one two"]);
 }
