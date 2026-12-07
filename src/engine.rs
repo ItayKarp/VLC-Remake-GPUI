@@ -140,6 +140,12 @@ fn new_backend(
     audio: AudioConfig,
     subtitles: &SubtitleStyle,
 ) -> Box<dyn Backend> {
+    // Window tests run on GPUI's test scheduler, which aborts the test process when another
+    // thread, such as a libVLC worker, wakes one of its tasks. Tests that play install the
+    // mock backend, and libVLC's own tests make their backends themselves.
+    if cfg!(test) {
+        return Box::new(unavailable::UnavailableBackend::new(events));
+    }
     #[cfg(target_os = "windows")]
     {
         libvlc4::runtime::log_choice();

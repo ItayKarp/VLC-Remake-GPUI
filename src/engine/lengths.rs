@@ -43,6 +43,11 @@ pub trait LengthProbe {
 
 /// The probe to use: libVLC, or one that knows no lengths when libVLC can't be loaded.
 pub fn default_probe(answers: LengthSender) -> Box<dyn LengthProbe> {
+    // Window tests run on GPUI's test scheduler, which aborts the test process when another
+    // thread, such as the probe's worker, wakes one of its tasks.
+    if cfg!(test) {
+        return Box::new(NoLengths(answers));
+    }
     match super::libvlc::lengths::LibVlcLengths::new(answers.clone()) {
         Ok(probe) => Box::new(probe),
         Err(error) => {
