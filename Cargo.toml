@@ -141,9 +141,12 @@ zbus = { version = "5", default-features = false, features = ["blocking-api", "a
 libc = "0.2"
 
 # The notification-area icon and its menu (S8.16.1): `Shell_NotifyIconW` and popup menus, whose
-# structures are too large to declare by hand. Already built for GPUI and the tests.
+# structures are too large to declare by hand. The libVLC 4 backend's Direct3D 11 device and the
+# textures it shares with GPUI's (`engine/libvlc4/d3d.rs`), and the timer resolution while it
+# plays; `windows`' version must match GPUI's.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D10", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Media", "Win32_Security"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
@@ -184,11 +187,10 @@ test = true
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui_apple = { git = "https://github.com/ItayKarp/zed", rev = "acc5918b69a51c80bb652a0f75c166216b82ad35", features = ["font-kit"] }
 
-# The S1.1 spike's CPU time and peak memory on Windows. The libVLC 4 spike's Direct3D 11 device
-# and shared texture; the version matches GPUI's.
+# The S1.1 spike's CPU time and peak memory on Windows. (The libVLC 4 spike's Direct3D 11
+# device uses the app's `windows` dependency.)
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D10", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Security"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The tray icon's tests serve it over a private socket, a D-Bus peer-to-peer connection, since a
