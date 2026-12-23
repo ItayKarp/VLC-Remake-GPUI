@@ -1,4 +1,4 @@
-//! Catches a muted helper player's pictures (the seek preview, S2.3.3; library thumbnails,
+//! Catches a muted helper player's pictures (the seek preview strip, S2.3.3; library thumbnails,
 //! S4.4.1): small BGRA copies that fit a box, the newest one kept until its owner takes it. The
 //! owner hears about each through the `shown` callback.
 

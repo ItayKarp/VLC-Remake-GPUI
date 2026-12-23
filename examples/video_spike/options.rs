@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result, bail};
 
 const USAGE: &str = "usage: video_spike [--path cpu|surface] [--seconds N] [--max-texture N] \
-                     [--libvlc DIR] [--vlc-arg ARG]... FILE";
+                     [--libvlc DIR] [--vlc-arg ARG]... [--media-option OPTION]... FILE";
 
 /// The libVLC runtime the spike uses unless `--libvlc` says otherwise.
 const DEFAULT_LIBVLC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/libvlc/macos-arm64");
@@ -48,6 +48,9 @@ pub struct Options {
     pub libvlc: Option<PathBuf>,
     /// Extra libVLC arguments, such as `--avcodec-hw=none`.
     pub vlc_arguments: Vec<String>,
+    /// Options for the media alone, such as `:avcodec-hw=d3d11va`. They win over what libVLC
+    /// sets on the player, which arguments don't.
+    pub media_settings: Vec<String>,
 }
 
 impl Options {
@@ -60,6 +63,7 @@ impl Options {
             max_texture: DEFAULT_MAX_TEXTURE,
             libvlc: cfg!(target_os = "macos").then(|| DEFAULT_LIBVLC.into()),
             vlc_arguments: Vec::new(),
+            media_settings: Vec::new(),
         };
         let mut arguments = arguments.into_iter();
         while let Some(argument) = arguments.next() {
@@ -73,6 +77,7 @@ impl Options {
                 }
                 "--libvlc" => options.libvlc = Some(value()?.into()),
                 "--vlc-arg" => options.vlc_arguments.push(value()?),
+                "--media-option" => options.media_settings.push(value()?),
                 flag if flag.starts_with("--") => bail!("unknown option {flag}\n{USAGE}"),
                 _ => options.file = argument.into(),
             }
@@ -117,6 +122,9 @@ mod tests {
         assert_eq!(options.seconds, 5);
         assert_eq!(options.max_texture, 4096);
         assert_eq!(options.vlc_arguments, ["--avcodec-hw=none", "-q"]);
+        assert_eq!(options.media_settings, Vec::<String>::new());
+        let options = parse("--media-option :avcodec-hw=d3d11va a.mp4").unwrap();
+        assert_eq!(options.media_settings, [":avcodec-hw=d3d11va"]);
     }
 
     #[test]

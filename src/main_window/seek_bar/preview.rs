@@ -1,10 +1,9 @@
-//! The hover card's pictures (S2.3.3): asks the preview decoder for the time under the
-//! pointer and keeps the newest answer as an image GPUI can draw.
+//! The hover card's pictures (S2.3.3): the picture of the video's preview strip nearest the
+//! time under the pointer, kept as an image GPUI can draw.
 //!
-//! The decoder is created on the first hover over video, so playing audio, or never hovering,
-//! never starts a second libVLC. Times are rounded to a step of the media's length, so moving
-//! within one step asks nothing new; the decoder itself runs one request at a time and keeps
-//! only the newest waiting one.
+//! The strip is made ahead of time ([`super::strip`]), so pointing decodes one small JPEG and
+//! no video. While the strip is still being made, the nearest picture it has stands in: it
+//! fills coarse first, so that picture gets closer to the pointer's time as the strip grows.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,107 +11,53 @@ use std::time::Duration;
 use gpui::{RenderImage, Window};
 use image::{Frame, RgbaImage};
 
-use crate::app::media::Media;
-use crate::engine::preview::{PreviewDecoder, PreviewEvent, PreviewImage, PreviewRequest};
+use crate::engine::preview::PreviewImage;
+use crate::engine::preview::strip::Strip;
 
-/// The track is split into this many preview steps at most.
-const STEPS: u32 = 400;
-/// The finest preview step.
-const MIN_STEP: Duration = Duration::from_millis(100);
-
-/// What the card shows for the newest answered request.
-pub enum Picture {
-    /// A frame.
-    Frame(Arc<RenderImage>),
-    /// No frame could be made: a grey placeholder (a damaged region, or no decoder).
-    Missing,
-}
-
-/// The preview decoder and its answers, for the window's seek bar.
+/// The loaded video's strip and the picture of it on show, for the window's seek bar.
 #[derive(Default)]
 pub struct Previews {
-    decoder: Option<Box<dyn PreviewDecoder>>,
-    /// Whether the decoder is being created, off the UI thread.
-    creating: bool,
-    /// What the decoder has open.
-    media: Option<Media>,
-    next_id: u64,
-    /// The step last asked for.
-    asked: Option<Duration>,
-    /// The newest answer: its request id and picture.
-    shown: Option<(u64, Picture)>,
-    /// Replaced frames, to free from GPUI's atlas when the window next draws.
+    /// The strip so far; `None` until its job reports, and when there can be none.
+    strip: Option<Arc<Strip>>,
+    /// The picture on show, and its tile's time: pointing within the tile decodes nothing.
+    shown: Option<(Duration, Arc<RenderImage>)>,
+    /// Replaced pictures, to free from GPUI's atlas when the window next draws.
     retired: Vec<Arc<RenderImage>>,
 }
 
 impl Previews {
-    /// Whether a decoder should be created: there is none, and none on its way. Answers `true`
-    /// once, then waits for [`Self::set_decoder`].
-    pub fn needs_decoder(&mut self) -> bool {
-        let needed = self.decoder.is_none() && !self.creating;
-        self.creating |= needed;
-        needed
+    /// Takes the video's strip so far, or `None` when it can have none.
+    pub fn set_strip(&mut self, strip: Option<Arc<Strip>>) {
+        self.strip = strip;
     }
 
-    /// Takes the decoder to ask from now on.
-    pub fn set_decoder(&mut self, decoder: Box<dyn PreviewDecoder>) {
-        self.decoder = Some(decoder);
-        self.creating = false;
-    }
-
-    /// Asks for a picture of `media`, `duration` long, at `time`, unless the same step was
-    /// asked last.
-    pub fn want(&mut self, media: &Media, time: Duration, duration: Duration) {
-        if self.decoder.is_none() {
+    /// Shows the strip's picture nearest `time`, unless it is the one on show. Without a
+    /// strip, what shows stays.
+    pub fn want(&mut self, time: Duration) {
+        let Some(nearest) = self.strip.as_ref().and_then(|strip| strip.nearest(time)) else {
+            return;
+        };
+        if self.shown.as_ref().is_some_and(|(shown, _)| *shown == nearest.time) {
             return;
         }
-        if self.media.as_ref() != Some(media) {
-            self.retire_shown();
-            self.media = Some(media.clone());
-            self.asked = None;
-            if let Some(decoder) = self.decoder.as_deref_mut() {
-                decoder.open(media);
-            }
-        }
-        let step = (duration / STEPS).max(MIN_STEP);
-        let time = step * u32::try_from(time.as_nanos() / step.as_nanos()).unwrap_or(u32::MAX);
-        if self.asked == Some(time) {
-            return;
-        }
-        self.asked = Some(time);
-        self.next_id += 1;
-        if let Some(decoder) = self.decoder.as_deref_mut() {
-            decoder.request(PreviewRequest { id: self.next_id, time });
-        }
-    }
-
-    /// Takes an answer. Older answers than the one shown are dropped.
-    pub fn answered(&mut self, event: PreviewEvent) {
-        if self.shown.as_ref().is_some_and(|(id, _)| *id >= event.id) || event.id > self.next_id {
-            return;
-        }
-        let picture = event.image.and_then(render_image).map_or(Picture::Missing, Picture::Frame);
+        // A tile that isn't a picture (a damaged cache file) shows the placeholder.
+        let picture = nearest.picture().and_then(render_image).map(|image| (nearest.time, image));
         self.retire_shown();
-        self.shown = Some((event.id, picture));
+        self.shown = picture;
     }
 
-    /// The newest picture, if any request was answered for the open media.
-    pub fn picture(&self) -> Option<&Picture> {
-        self.shown.as_ref().map(|(_, picture)| picture)
+    /// The picture on show, if any.
+    pub fn picture(&self) -> Option<&Arc<RenderImage>> {
+        self.shown.as_ref().map(|(_, image)| image)
     }
 
-    /// Closes the media: a new open is coming, or nothing plays.
+    /// Forgets the strip and its picture: a new open is coming, or nothing plays.
     pub fn forget(&mut self) {
-        if let Some(decoder) = self.decoder.as_deref_mut()
-            && self.media.take().is_some()
-        {
-            decoder.close();
-        }
-        self.asked = None;
+        self.strip = None;
         self.retire_shown();
     }
 
-    /// Frees the replaced frames from GPUI's atlas.
+    /// Frees the replaced pictures from GPUI's atlas.
     pub fn release_retired(&mut self, window: &mut Window) {
         for image in self.retired.drain(..) {
             window.drop_image(image).ok();
@@ -120,7 +65,7 @@ impl Previews {
     }
 
     fn retire_shown(&mut self) {
-        if let Some((_, Picture::Frame(image))) = self.shown.take() {
+        if let Some((_, image)) = self.shown.take() {
             self.retired.push(image);
         }
     }
@@ -134,77 +79,70 @@ fn render_image(image: PreviewImage) -> Option<Arc<RenderImage>> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-    use std::sync::Mutex;
-
     use super::*;
+    use crate::engine::preview::strip::Tile;
 
-    /// Records what the decoder was asked.
-    #[derive(Clone, Default)]
-    struct Recorder(Arc<Mutex<Vec<String>>>);
-
-    impl PreviewDecoder for Recorder {
-        fn open(&mut self, media: &Media) {
-            self.0.lock().unwrap().push(format!("open {}", media.display_name()));
-        }
-
-        fn request(&mut self, request: PreviewRequest) {
-            self.0.lock().unwrap().push(format!("{} at {:?}", request.id, request.time));
-        }
-
-        fn close(&mut self) {
-            self.0.lock().unwrap().push("close".into());
-        }
+    fn secs(secs: u64) -> Duration {
+        Duration::from_secs(secs)
     }
 
-    fn previews() -> (Previews, Recorder) {
-        let recorder = Recorder::default();
+    /// A strip with a picture at each of `times`, in seconds.
+    fn strip(times: &[u64]) -> Arc<Strip> {
+        let image = PreviewImage { width: 2, height: 2, bgra: vec![0; 16] };
+        let mut strip = Strip::default();
+        for &at in times {
+            strip.insert(Tile::new(secs(at), &image).expect("encodes"));
+        }
+        Arc::new(strip)
+    }
+
+    #[test]
+    fn nothing_shows_until_there_is_a_strip_with_a_picture() {
         let mut previews = Previews::default();
-        previews.set_decoder(Box::new(recorder.clone()));
-        (previews, recorder)
-    }
-
-    fn media(name: &str) -> Media {
-        Media::File(PathBuf::from(format!("/videos/{name}")))
-    }
-
-    fn image() -> PreviewImage {
-        PreviewImage { width: 2, height: 2, bgra: vec![0; 16] }
-    }
-
-    #[test]
-    fn opens_the_media_once_and_skips_repeated_steps() {
-        let (mut previews, recorder) = previews();
-        let hour = Duration::from_secs(3600);
-        previews.want(&media("a.mkv"), Duration::from_secs(90), hour);
-        previews.want(&media("a.mkv"), Duration::from_secs(91), hour);
-        previews.want(&media("a.mkv"), Duration::from_secs(99), hour);
-        assert_eq!(*recorder.0.lock().unwrap(), ["open a.mkv", "1 at 90s", "2 at 99s"]);
+        previews.want(secs(90));
+        assert!(previews.picture().is_none());
+        previews.set_strip(Some(strip(&[])));
+        previews.want(secs(90));
+        assert!(previews.picture().is_none(), "the strip is being made and has nothing yet");
+        previews.set_strip(Some(strip(&[0])));
+        previews.want(secs(90));
+        assert!(previews.picture().is_some(), "the only picture stands in");
     }
 
     #[test]
-    fn new_media_is_opened_and_forgetting_closes_it() {
-        let (mut previews, recorder) = previews();
-        let length = Duration::from_secs(10);
-        previews.want(&media("a.mkv"), Duration::ZERO, length);
-        previews.want(&media("b.mkv"), Duration::ZERO, length);
+    fn pointing_within_a_tile_decodes_nothing_and_another_tile_replaces_it() {
+        let mut previews = Previews::default();
+        previews.set_strip(Some(strip(&[0, 30, 60])));
+        previews.want(secs(28));
+        let first = previews.picture().cloned().expect("a picture");
+        previews.want(secs(40));
+        assert!(Arc::ptr_eq(&first, previews.picture().expect("a picture")), "still the 30 s tile");
+        assert_eq!(previews.retired.len(), 0);
+        previews.want(secs(50));
+        assert!(!Arc::ptr_eq(&first, previews.picture().expect("a picture")));
+        assert_eq!(previews.retired.len(), 1, "the replaced picture is freed later");
+    }
+
+    #[test]
+    fn a_growing_strip_brings_a_nearer_picture() {
+        let mut previews = Previews::default();
+        previews.set_strip(Some(strip(&[0, 600])));
+        previews.want(secs(250));
+        assert_eq!(previews.shown.as_ref().map(|(time, _)| *time), Some(secs(0)));
+        previews.set_strip(Some(strip(&[0, 300, 600])));
+        previews.want(secs(250));
+        assert_eq!(previews.shown.as_ref().map(|(time, _)| *time), Some(secs(300)));
+    }
+
+    #[test]
+    fn forgetting_drops_the_strip_and_the_picture() {
+        let mut previews = Previews::default();
+        previews.set_strip(Some(strip(&[0])));
+        previews.want(secs(5));
         previews.forget();
-        let asked = recorder.0.lock().unwrap().clone();
-        assert_eq!(asked, ["open a.mkv", "1 at 0ns", "open b.mkv", "2 at 0ns", "close"]);
-    }
-
-    #[test]
-    fn stale_answers_are_dropped_and_failures_show_a_placeholder() {
-        let (mut previews, _) = previews();
-        let length = Duration::from_secs(10);
-        for secs in 1..=3 {
-            previews.want(&media("a.mkv"), Duration::from_secs(secs), length);
-        }
-        previews.answered(PreviewEvent { id: 2, image: Some(image()) });
-        previews.answered(PreviewEvent { id: 1, image: Some(image()) });
-        assert!(matches!(previews.picture(), Some(Picture::Frame(_))));
-        previews.answered(PreviewEvent { id: 3, image: None });
-        assert!(matches!(previews.picture(), Some(Picture::Missing)));
-        assert_eq!(previews.retired.len(), 1, "the replaced frame is freed later");
+        assert!(previews.picture().is_none());
+        previews.want(secs(5));
+        assert!(previews.picture().is_none(), "the strip is gone too");
+        assert_eq!(previews.retired.len(), 1);
     }
 }

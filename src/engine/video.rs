@@ -6,6 +6,7 @@
 //! elsewhere.
 
 use std::ffi::c_void;
+use std::sync::Arc;
 
 use super::media_info::VideoSize;
 
@@ -58,6 +59,55 @@ pub trait VideoSink: Send + Sync {
     fn display(&self);
     /// The video output closed (stop, end, a new media, or a track change): nothing shows now.
     fn cleanup(&self);
+}
+
+/// Where a backend delivers video: decoded pictures in CPU memory, or, on Windows with libVLC
+/// 4, pictures the GPU drew into textures. A backend uses the one its output makes.
+pub struct Sinks {
+    /// Takes decoded pictures.
+    pub pictures: Arc<dyn VideoSink>,
+    /// Takes pictures in shared textures.
+    #[cfg(target_os = "windows")]
+    pub textures: Arc<dyn TextureSink>,
+}
+
+/// A picture in a Direct3D 11 texture another device rendered, shared by an NT handle: what
+/// `gpui::Window::paint_shared_texture` draws. The pixels are BGRA, upright, in SDR sRGB.
+#[cfg(target_os = "windows")]
+#[derive(Clone)]
+pub struct SharedPicture {
+    /// Unique per texture, for as long as the process runs.
+    pub id: u64,
+    /// The NT `HANDLE` the texture is opened by; valid while `source` lives.
+    pub handle: isize,
+    /// The texture's width in pixels.
+    pub width: u32,
+    /// The texture's height in pixels.
+    pub height: u32,
+    /// Keeps the texture alive and unchanged while the picture may be drawn, and takes the
+    /// size the picture is shown at.
+    pub source: Arc<dyn PictureSource>,
+}
+
+/// What made a [`SharedPicture`]. Holding it keeps the picture's texture from being drawn
+/// into again.
+#[cfg(target_os = "windows")]
+pub trait PictureSource: Send + Sync {
+    /// The picture is shown `width` × `height` device pixels large: later pictures may be
+    /// rendered at that size, when it is smaller than the video.
+    fn shown_at(&self, width: u32, height: u32);
+}
+
+/// Receives pictures the backend rendered into shared textures. Every method may run on any
+/// of the backend's threads.
+#[cfg(target_os = "windows")]
+pub trait TextureSink: Send + Sync {
+    /// `picture` is finished and due on screen.
+    fn present(&self, picture: SharedPicture);
+    /// The video output closed (stop, end, a new media, or a track change): nothing shows now.
+    fn cleanup(&self);
+    /// Whether presented pictures are shown; the backend may skip work for ones that aren't.
+    fn is_wanted(&self) -> bool;
 }
 
 /// Shrinks `width`×`height` to fit `max` on both sides, keeping the aspect ratio and even

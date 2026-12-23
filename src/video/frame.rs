@@ -12,6 +12,9 @@ pub enum Frame {
     /// Path (b), macOS: an IOSurface-backed NV12 buffer that GPUI samples without a copy.
     #[cfg(target_os = "macos")]
     Surface(objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>),
+    /// Windows with libVLC 4: a texture libVLC rendered on the GPU, which GPUI samples.
+    #[cfg(target_os = "windows")]
+    Texture(crate::engine::video::SharedPicture),
 }
 
 // SAFETY: Core Video buffers are reference counted thread-safely, and the video thread never
@@ -32,6 +35,8 @@ impl Frame {
                 objc2_core_video::CVPixelBufferGetWidth(buffer) as u32,
                 objc2_core_video::CVPixelBufferGetHeight(buffer) as u32,
             ),
+            #[cfg(target_os = "windows")]
+            Self::Texture(picture) => (picture.width, picture.height),
         }
     }
 
@@ -47,6 +52,8 @@ impl Frame {
             }
             #[cfg(target_os = "macos")]
             Self::Surface(buffer) => window.paint_surface(bounds, buffer.clone()),
+            #[cfg(target_os = "windows")]
+            Self::Texture(picture) => super::texture::paint(picture, bounds, window),
         }
     }
 
@@ -59,6 +66,9 @@ impl Frame {
             }
             #[cfg(target_os = "macos")]
             Self::Surface(_) => {}
+            // GPUI lets go of a shared texture by itself once frames stop showing it.
+            #[cfg(target_os = "windows")]
+            Self::Texture(_) => {}
         }
     }
 }

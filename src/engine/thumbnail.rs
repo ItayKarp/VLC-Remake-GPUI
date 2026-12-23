@@ -1,6 +1,7 @@
-//! One picture of a video at a chosen time (S4.4.1), for the library's thumbnails. A
-//! [`FrameGrabber`] blocks while it decodes, so it runs on the thumbnailer's thread;
-//! [`default_grabber`] grabs with libVLC, loaded the first time it is used.
+//! One picture of a video at a chosen time: for the library's thumbnails (S4.4.1) and the seek
+//! bar's preview strip (S2.3.3). A [`FrameGrabber`] blocks while it decodes, so it runs on its
+//! user's own thread; [`default_grabber`] and [`grabber`] grab with libVLC, loaded the first
+//! time it is used.
 
 use std::path::Path;
 use std::time::Duration;
@@ -29,9 +30,31 @@ pub trait FrameGrabber: Send {
     fn grab(&mut self, path: &Path, at: Duration) -> Grab;
 }
 
-/// The grabber to use: libVLC's, which loads libVLC the first time it grabs.
+/// How a grabber finds and sizes its pictures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrabSettings {
+    /// The largest picture, width and height.
+    pub bounds: (u32, u32),
+    /// Take the keyframe before the asked time instead of decoding up to that time: much
+    /// faster, and up to the file's keyframe distance early (seconds).
+    pub keyframes: bool,
+}
+
+impl Default for GrabSettings {
+    /// The library's thumbnails: the picture at the asked time, to fit a grid tile.
+    fn default() -> Self {
+        Self { bounds: (MAX_WIDTH, MAX_HEIGHT), keyframes: false }
+    }
+}
+
+/// The library's grabber: libVLC's, which loads libVLC the first time it grabs.
 pub fn default_grabber() -> Box<dyn FrameGrabber> {
-    Box::new(super::libvlc::thumbnail::LibVlcThumbnails::default())
+    grabber(GrabSettings::default())
+}
+
+/// A libVLC grabber that grabs as `settings` say.
+pub fn grabber(settings: GrabSettings) -> Box<dyn FrameGrabber> {
+    Box::new(super::libvlc::thumbnail::LibVlcThumbnails::new(settings))
 }
 
 /// A grabber without a backend: every grab is [`Grab::Unavailable`].

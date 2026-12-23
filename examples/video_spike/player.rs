@@ -21,8 +21,14 @@ pub struct Player {
 }
 
 impl Player {
-    /// Opens `path` with libVLC `arguments`. Call [`Self::attach`] before [`Self::play`].
-    pub fn open(vlc: Arc<LibVlc>, path: &Path, arguments: &[String]) -> Result<Self> {
+    /// Opens `path` with libVLC `arguments` and the media's own `media_options`. Call
+    /// [`Self::attach`] before [`Self::play`].
+    pub fn open(
+        vlc: Arc<LibVlc>,
+        path: &Path,
+        arguments: &[String],
+        media_options: &[String],
+    ) -> Result<Self> {
         let instance = new_instance(&vlc, arguments)?;
         let mut this = Self {
             vlc,
@@ -37,6 +43,11 @@ impl Player {
         this.media = unsafe { (api.libvlc_media_new_path)(instance, c_path.as_ptr()) };
         if this.media.is_null() {
             bail!("libvlc_media_new_path: {}", this.vlc.last_error());
+        }
+        for option in media_options {
+            let option = CString::new(option.as_str()).context("NUL in a media option")?;
+            // SAFETY: the media is live and the option is NUL-terminated.
+            unsafe { (api.libvlc_media_add_option)(this.media, option.as_ptr()) };
         }
         // SAFETY: the media is live; the player takes its own reference.
         this.handle = unsafe { (api.libvlc_media_player_new_from_media)(this.media) };

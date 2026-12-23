@@ -1,7 +1,8 @@
 //! The video output surface (S1.4): decoded pictures from the engine drawn inside the window.
 //!
 //! - [`Output`] pairs the engine-facing [`VideoSink`] of this OS's presentation path (ADR 0001:
-//!   IOSurface pixel buffers on macOS, BGRA images elsewhere) with the mailbox it fills.
+//!   IOSurface pixel buffers on macOS, BGRA images elsewhere) with the mailbox it fills. On
+//!   Windows it also takes the textures the libVLC 4 backend renders (`texture`).
 //! - [`frame_slot`] is that one-frame mailbox; it refuses frames while the window is hidden.
 //! - [`layout`] letterboxes the picture on device pixels, and [`framing`] stretches and crops
 //!   it as Settings → Video says.
@@ -18,6 +19,8 @@ pub mod layout;
 mod pixel_buffer;
 mod still;
 mod subtitles;
+#[cfg(target_os = "windows")]
+mod texture;
 mod view;
 
 use std::sync::Arc;
@@ -26,7 +29,7 @@ use futures::channel::mpsc::UnboundedReceiver;
 
 use self::frame::Frame;
 use self::frame_slot::FrameSlot;
-use crate::engine::video::VideoSink;
+use crate::engine::video::{Sinks, VideoSink};
 
 pub use still::Still;
 pub use subtitles::Covered;
@@ -48,9 +51,13 @@ impl Output {
         Self { sink: native_sink(&slot), slot, woken }
     }
 
-    /// The sink to hand the engine's backend.
-    pub fn sink(&self) -> Arc<dyn VideoSink> {
-        self.sink.clone()
+    /// The sinks to hand the engine's backend, which fills the one its libVLC can.
+    pub fn sinks(&self) -> Sinks {
+        Sinks {
+            pictures: self.sink.clone(),
+            #[cfg(target_os = "windows")]
+            textures: Arc::new(texture::TextureMailbox::new(self.slot.clone())),
+        }
     }
 }
 
