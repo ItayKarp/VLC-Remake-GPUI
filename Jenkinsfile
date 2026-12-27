@@ -1,10 +1,23 @@
-// CI for RedesignedVLC (S0.8.1): formatting, then clippy, the tests and a release build on
-// Linux, then SonarQube analysis with its quality gate.
+// CI for RedesignedVLC (S0.8.1): formatting, then clippy and the tests on Linux, then
+// SonarQube analysis with its quality gate, and packages for each release.
+//
+// Changes reach `main` only through squashed pull requests from feature branches, and
+// release-please makes the versions (AGENTS.md, "Changes and releases"). What runs (`isChecked`,
+// `needsPackages`):
+// - pull requests into `main`, and `main` itself: everything but the release build. GitHub
+//   requires it to pass before a merge.
+// - release-please's own pull request: also the release build, packaged as Linux .deb, .rpm and
+//   .tar.gz artifacts, so a release that doesn't build is found before it is made.
+// - `main` once release-please has made a release: also the release build, of the release's tag,
+//   whose packages are added to the GitHub release. A build that fails or is overtaken by the
+//   next merge leaves the release without packages, and the next build of `main` adds them.
+// - other branches, and pull requests into them: nothing.
 //
 // Runs on one always-on Raspberry Pi (arm64 Linux) that hosts Jenkins, SonarQube and the
-// build agent, triggered by GitHub's push webhook for `main`. Windows and macOS aren't built
-// here: there are no agents for them. Discord hears about builds from a service beside Jenkins
-// (`ci/discord_notifier`), which follows every stage live, so this file says nothing to it.
+// build agent, triggered by GitHub's push and pull request webhooks. Windows and macOS aren't
+// built here: there are no agents for them, so releases hold Linux arm64 packages only.
+// Discord hears about builds from a service beside Jenkins (`ci/discord_notifier`), which
+// follows every stage live, so this file says nothing to it.
 //
 // Before the first run, set up Jenkins as the "Jenkins setup" block in `environment` below
 // says: the agent label, and the SonarQube server and scanner.
@@ -15,7 +28,11 @@
 //
 // The agent needs rustup, Git, pkg-config, cargo-llvm-cov and the GPUI build libraries
 // (Debian: libfontconfig-dev libvulkan1 libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev
-// libzstd-dev), plus a Vulkan driver (mesa-vulkan-drivers) for the screenshot tests.
+// libzstd-dev), plus a Vulkan driver (mesa-vulkan-drivers) for the screenshot tests, and `rpm`
+// for the .rpm (without it the release has no .rpm). It should
+// have mold too (Debian: mold): every cargo call links with it when it's there, and linking a
+// GPUI binary takes a Pi far less time with mold than with GNU ld. Without it builds still work,
+// saying the default linker is in use.
 //
 // Caching: builds reuse cargo's compiled crates instead of starting over, and check exactly as
 // much. Set CARGO_TARGET_DIR in the agent's environment to a folder outside the workspace so
@@ -24,6 +41,12 @@
 // fails on everything an uncached one does. The Cache stage clears the cache when it outgrows
 // CARGO_CACHE_LIMIT_GB or the disk runs low, so it never fills the disk. The `all` cell's tests
 // run under cargo-llvm-cov, giving SonarQube its coverage without a second build and test run.
+
+import groovy.transform.Field
+
+/** The release this build made packages for, like 'v0.2.0'; empty when it made none. */
+@Field
+String packagedRelease = ''
 
 pipeline {
     agent none
@@ -39,9 +62,10 @@ pipeline {
     environment {
         CARGO_TERM_COLOR = 'always'
         RUST_BACKTRACE = '1'
-        // Every cargo and rustup call uses this toolchain. Pin a version (for example
-        // '1.100.0') to keep new clippy lints from failing builds unannounced.
-        RUSTUP_TOOLCHAIN = 'stable'
+        // Every cargo and rustup call uses this toolchain. It overrides `rust-toolchain.toml`, so
+        // keep the two the same. Pinned, new clippy lints can't fail builds unannounced and a
+        // Rust release doesn't throw the build cache away.
+        RUSTUP_TOOLCHAIN = '1.100.0'
         // The build cache's size limit, and the free disk space below which it is cleared too.
         CARGO_CACHE_LIMIT_GB = '60'
         CARGO_CACHE_MIN_FREE_GB = '15'
@@ -54,10 +78,18 @@ pipeline {
         SONARQUBE_SERVER = 'sonarqube'
         // Manage Jenkins > Tools > SonarQube Scanner installations: the scanner's name.
         SONAR_SCANNER_TOOL = 'sonar-scanner'
+        // The repository releases go to, and a "Secret text" credential holding a GitHub token
+        // allowed to write its contents (tags and releases).
+        GITHUB_REPO = 'ItayKarp/VLC-Remake-GPUI'
+        RELEASE_CREDENTIALS_ID = 'github-release'
     }
 
     stages {
         stage('Cache') {
+            when {
+                beforeAgent true
+                expression { isChecked() }
+            }
             agent { label "${env.LINUX_AGENT}" }
             steps {
                 // Single quotes: the shell, not Groovy, expands these variables.
@@ -76,6 +108,10 @@ pipeline {
         }
 
         stage('Format') {
+            when {
+                beforeAgent true
+                expression { isChecked() }
+            }
             agent { label "${env.LINUX_AGENT}" }
             steps {
                 sh 'rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt'
@@ -84,6 +120,10 @@ pipeline {
         }
 
         stage('Linux') {
+            when {
+                beforeAgent true
+                expression { isChecked() }
+            }
             matrix {
                 axes {
                     // Display servers: both, or each one alone (the `x11` and `wayland`
@@ -116,7 +156,7 @@ pipeline {
 
                     stage('Clippy') {
                         steps {
-                            sh "cargo clippy --all-targets ${env.FEATURES} -- -D warnings"
+                            runCargo "clippy --all-targets ${env.FEATURES} -- -D warnings"
                         }
                     }
 
@@ -126,10 +166,11 @@ pipeline {
                                 if (env.BACKENDS == 'all') {
                                     // The same tests as `cargo test`, failing the same way, but
                                     // instrumented: this run is SonarQube's coverage report.
-                                    sh "mkdir -p target/sonar && cargo llvm-cov --lcov --output-path target/sonar/lcov.info ${env.FEATURES}"
+                                    sh 'mkdir -p target/sonar'
+                                    runCargo "llvm-cov --lcov --output-path target/sonar/lcov.info ${env.FEATURES}"
                                     stash name: 'coverage', includes: 'target/sonar/lcov.info'
                                 } else {
-                                    sh "cargo test ${env.FEATURES}"
+                                    runCargo "test ${env.FEATURES}"
                                 }
                             }
                         }
@@ -141,8 +182,23 @@ pipeline {
                     }
 
                     stage('Release build') {
+                        // Only the `all` cell: its binary is the one released. The `x11` and
+                        // `wayland` cells' Clippy and tests already compile every line of their
+                        // backend, so a release build of each would only optimize code already
+                        // checked, for 12 minutes a build on the Pi.
+                        when {
+                            allOf {
+                                expression { env.BACKENDS == 'all' }
+                                expression { needsPackages() }
+                            }
+                        }
                         steps {
-                            sh "cargo build --release ${env.FEATURES}"
+                            checkoutRelease()
+                            // The shipping profile, thin LTO and one codegen unit, since this
+                            // build is what gets released: far slower to build and link on a Pi
+                            // than the others, but it only runs for releases.
+                            runCargo "build --release ${env.FEATURES}"
+                            packageLinux()
                         }
                     }
                 }
@@ -150,6 +206,10 @@ pipeline {
         }
 
         stage('SonarQube') {
+            when {
+                beforeAgent true
+                expression { isChecked() }
+            }
             agent { label "${env.LINUX_AGENT}" }
             steps {
                 sh 'rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy'
@@ -159,7 +219,7 @@ pipeline {
                 // Clippy findings as JSON for SonarQube. The Linux stage already failed the
                 // build on any warning; this run only reports them. The `all` cell's features,
                 // so cargo replays that cell's cached results instead of checking again.
-                sh "cargo clippy --all-targets ${cargoFeatures('all')} --message-format=json > target/sonar/clippy.json"
+                runCargo "clippy --all-targets ${cargoFeatures('all')} --message-format=json > target/sonar/clippy.json"
                 script {
                     def scanner = tool env.SONAR_SCANNER_TOOL
                     withSonarQubeEnv(env.SONARQUBE_SERVER) {
@@ -173,13 +233,90 @@ pipeline {
             // No agent: waiting holds no executor. SonarQube reports back through its
             // Jenkins webhook (Administration > Configuration > Webhooks, pointing at
             // <jenkins>/sonarqube-webhook/).
+            when {
+                expression { isChecked() }
+            }
             steps {
                 timeout(time: 15, unit: 'MINUTES') {
                     waitForQualityGate abortPipeline: true
                 }
             }
         }
+
+        stage('Release') {
+            when {
+                beforeAgent true
+                allOf { branch 'main'; expression { packagedRelease != '' } }
+            }
+            agent { label "${env.LINUX_AGENT}" }
+            steps {
+                unstash 'package'
+                withCredentials([string(credentialsId: env.RELEASE_CREDENTIALS_ID, variable: 'GH_TOKEN')]) {
+                    sh "bash ci/release.sh publish '${packagedRelease}'"
+                }
+            }
+        }
     }
+}
+
+/**
+ * Runs `cargo <args>`, linking with mold when the agent has it. `mold -run` puts mold in place of
+ * the linker for everything cargo starts, cargo-llvm-cov's builds included, without changing any
+ * flag, so builds with and without it share the cache.
+ */
+void runCargo(String args) {
+    sh """
+        if command -v mold >/dev/null; then
+            mold -run cargo ${args}
+        else
+            echo 'mold is not installed: linking with the default linker, which is much slower'
+            cargo ${args}
+        fi
+    """
+}
+
+/** Whether this build checks anything: it is `main`, or a pull request into it. */
+boolean isChecked() {
+    return (env.CHANGE_TARGET ?: env.BRANCH_NAME) == 'main'
+}
+
+/**
+ * Whether this build makes packages: for release-please's pull request, and on `main` when the
+ * release of Cargo.toml's version has none yet. Asked late in the build, since release-please
+ * makes the release a minute after the merge that also starts this build.
+ */
+boolean needsPackages() {
+    if (env.CHANGE_BRANCH) {
+        return env.CHANGE_BRANCH.startsWith('release-please--')
+    }
+    return sh(returnStatus: true, script: "bash ci/release.sh pending 'v${crateVersion()}'") == 0
+}
+
+/** On `main`, checks out the release's tag: `main` may have moved on since. */
+void checkoutRelease() {
+    if (env.CHANGE_BRANCH) {
+        return
+    }
+    def tag = "v${crateVersion()}"
+    sh "git fetch 'https://github.com/${env.GITHUB_REPO}.git' 'refs/tags/${tag}' && git checkout --detach FETCH_HEAD"
+    packagedRelease = tag
+}
+
+/** The packages' version: the crate's, marked as a pre-release everywhere but `main`. */
+String releaseVersion() {
+    def version = crateVersion()
+    if (env.BRANCH_NAME == 'main') {
+        return version
+    }
+    def label = env.BRANCH_NAME.toLowerCase().replaceAll(/[^a-z0-9]/, '')
+    return "${version}-${label}.${env.BUILD_NUMBER}"
+}
+
+/** Packages the `all` cell's release build, keeps it with the build, and hands it to Release. */
+void packageLinux() {
+    sh "bash ci/package-linux.sh \"\${CARGO_TARGET_DIR:-target}/release/RedesignedVLC\" '${releaseVersion()}'"
+    archiveArtifacts artifacts: 'dist/*', fingerprint: true
+    stash name: 'package', includes: 'dist/*'
 }
 
 /**
