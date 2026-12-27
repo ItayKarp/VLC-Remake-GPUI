@@ -9,6 +9,7 @@ use super::api::{MediaTrack, TrackDescription, VideoTrack, borrowed_string};
 use super::track_list::{self, Stream};
 use super::worker::{Refresh, Worker};
 use crate::engine::backend::BackendEvent;
+use crate::engine::display_text::clean_tag;
 use crate::engine::media_info::{Chapter, Metadata, VideoSize};
 use crate::engine::tracks::{TrackId, TrackKind, Tracks};
 
@@ -18,9 +19,6 @@ const META_ARTIST: c_int = 1;
 const META_ALBUM: c_int = 4;
 /// `libvlc_video_orient_left_top` and the three after it swap width and height.
 pub(super) const FIRST_TRANSPOSED_ORIENTATION: c_int = 4;
-/// Pixel aspect ratios this close to 1:1 count as square: rescaling a picture by a pixel or two
-/// costs a scaler pass and shows no difference (`odd-1919x1079.mkv` is 17264:17271).
-const SQUARE_TOLERANCE: f64 = 0.01;
 /// The chapters of the current title, for `libvlc_media_player_get_full_chapter_descriptions`.
 const CURRENT_TITLE: c_int = -1;
 
@@ -30,9 +28,13 @@ impl Worker {
         match what {
             Refresh::Tracks => {
                 self.send_tracks();
+                self.send_programs();
                 self.apply_visualizer();
             }
-            Refresh::Chapters => self.send_chapters(),
+            Refresh::Chapters => {
+                self.send_titles();
+                self.send_chapters();
+            }
             Refresh::Metadata => self.send_metadata(),
             Refresh::AudioDevices => self.poll_devices(),
             Refresh::Audible => self.restart_visualizer(),
@@ -41,6 +43,8 @@ impl Worker {
                 self.apply_delays();
                 self.apply_speaker_setup();
                 self.send_tracks();
+                self.send_programs();
+                self.send_titles();
                 self.send_chapters();
                 self.send_metadata();
                 self.watch_colour(Instant::now());
@@ -112,7 +116,7 @@ impl Worker {
             unsafe {
                 for &chapter in std::slice::from_raw_parts(list, count as usize) {
                     chapters.push(Chapter {
-                        title: borrowed_string((*chapter).name),
+                        title: clean_tag(borrowed_string((*chapter).name)),
                         start: Duration::from_millis((*chapter).time_offset.max(0) as u64),
                     });
                 }
@@ -128,7 +132,7 @@ impl Worker {
         }
         // SAFETY: the media is live; `get_meta` returns a string we own, or NULL.
         let tag = |kind| unsafe {
-            self.vlc.take_string((self.vlc.api.libvlc_media_get_meta)(self.media, kind))
+            clean_tag(self.vlc.take_string((self.vlc.api.libvlc_media_get_meta)(self.media, kind)))
         };
         let metadata =
             Metadata { title: tag(META_TITLE), artist: tag(META_ARTIST), album: tag(META_ALBUM) };
@@ -197,19 +201,8 @@ impl Worker {
 /// The size a video track shows at: square pixels, after rotation. `None` while unknown (MPEG-TS
 /// reports 0×0 until decoding starts).
 pub(super) fn display_size(video: &VideoTrack) -> Option<VideoSize> {
-    if video.width == 0 || video.height == 0 {
-        return None;
-    }
-    let (num, den) = (u64::from(video.sar_num), u64::from(video.sar_den));
-    let square = num == 0 || den == 0 || (num as f64 / den as f64 - 1.0).abs() < SQUARE_TOLERANCE;
-    let width =
-        if square { video.width } else { ((u64::from(video.width) * num + den / 2) / den) as u32 };
-    let (width, height) = if video.orientation >= FIRST_TRANSPOSED_ORIENTATION {
-        (video.height, width)
-    } else {
-        (width, video.height)
-    };
-    Some(VideoSize { width, height })
+    let turned = video.orientation >= FIRST_TRANSPOSED_ORIENTATION;
+    VideoSize::displayed((video.width, video.height), (video.sar_num, video.sar_den), turned)
 }
 
 #[cfg(test)]

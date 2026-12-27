@@ -1,0 +1,122 @@
+# Keeps the release pull request up to date, and makes the release when that
+# pull request is merged. How a commit is written so that the right number
+# moves: AGENTS.md.
+#
+# Settings: release-please-config.json (how), .release-please-manifest.json
+# (the last version released).
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+# One at a time: two runs working on the same pull request undo each other.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+# What the workflow's own token may do. It is used when the release app below
+# is not set up.
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  release:
+    name: Release pull request and release
+    runs-on: ubuntu-latest
+    steps:
+      # The release app's token, when the app is set up. A pull request opened as the app starts other workflows, which
+      # one opened with the workflow's own token does not.
+      - name: Token of the release app
+        id: app
+        if: vars.RELEASE_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - name: release-please
+        id: release
+        uses: googleapis/release-please-action@v5
+        with:
+          token: ${{ steps.app.outputs.token || github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      - name: What happened
+        run: |
+          echo "release made: ${{ steps.release.outputs.release_created || 'false' }}"
+          echo "tag: ${{ steps.release.outputs.tag_name || 'none' }}"
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # release-please lists only the first line of each commit. This puts
+      # the descriptions in, sorted by area, in the changelog of the pull
+      # request and in its text, which becomes the text of the release.
+      # release-please writes both afresh at every push, and this follows.
+      # The commit is amended, not added to, so the pull request stays one.
+      # The pull requests are listed, not searched for by label: the search
+      # doesn't know one yet that was opened a second ago.
+      - name: The whole release notes
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          MADE: ${{ steps.release.outputs.prs_created }}
+        run: |
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" --paginate -q '.[] | select(.head.repo.full_name == env.GITHUB_REPOSITORY and (.head.ref | startswith("release-please--"))) | "\(.number) \(.head.ref)"' | head -n 1)
+          if [ -z "$pr" ]; then
+            if [ "$MADE" = true ]; then echo "::error::The release pull request was not found, so its notes are not complete. Run this again."; exit 1; fi
+            echo "no release pull request is open"
+            exit 0
+          fi
+          number=${pr%% *}
+          branch=${pr#* }
+          gh auth setup-git
+          git fetch -q origin "$branch"
+          tip=$(git rev-parse FETCH_HEAD)
+          git worktree add -q --detach "$RUNNER_TEMP/release" "$tip"
+          notes="$RUNNER_TEMP/notes.md"
+          python3 .github/notes.py write "$RUNNER_TEMP/release/CHANGELOG.md" > "$notes"
+          cd "$RUNNER_TEMP/release"
+          if ! git diff --quiet; then
+            git config user.name "$(git log -1 --format=%an)"
+            git config user.email "$(git log -1 --format=%ae)"
+            git commit -q --amend --no-edit CHANGELOG.md
+            git push -q --force-with-lease="$branch:$tip" origin "HEAD:refs/heads/$branch"
+          fi
+          # Between the two rules is what release-please reads back.
+          {
+            echo "Merging this is the release. The notes below become its text."
+            printf -- '---\n\n\n'
+            cat "$notes"
+            printf '\n---\n'
+            echo "Kept up to date by release-please and .github/notes.py."
+          } > "$RUNNER_TEMP/body.md"
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$number" -F "body=@$RUNNER_TEMP/body.md" --silent
+
+      # The first number of the version is the owner's to raise. This turns
+      # the run red when a commit would raise it; it cannot stop the merge.
+      - name: No commit raises the milestone by itself
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          next=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" --paginate -q '.[] | select(.head.repo.full_name == env.GITHUB_REPOSITORY and (.head.ref | startswith("release-please--"))) | .title' | head -n 1 | sed -n 's/.*release \([0-9][0-9.]*\)$/\1/p')
+          if [ -z "$next" ]; then echo "no release pull request is open"; exit 0; fi
+          last=$(jq -r '."."' .release-please-manifest.json)
+          released=$(git log -1 --first-parent -m --format=%H -- .release-please-manifest.json)
+          echo "last release $last, next $next"
+          git log --format=%B "$released..HEAD" | .github/milestone.sh "$last" "$next"
+
+      # pull-request.yml checks this before a merge. This catches words changed
+      # while merging. It turns the run red; what was left out can be said in
+      # .github/release-notes/.
+      - name: Every commit has a title and a description
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if ! git merge-base --is-ancestor "$BEFORE" HEAD 2>/dev/null; then echo "nothing to compare with"; exit 0; fi
+          python3 .github/notes.py check "$BEFORE..HEAD"

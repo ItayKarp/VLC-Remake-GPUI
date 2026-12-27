@@ -78,6 +78,7 @@ impl Recorder {
             offered,
             late,
             unseen: slot.1,
+            audio_buffers: u64::try_from(vlc.played_abuffers).unwrap_or(0),
             cpu_percent: cpu.map(|cpu| 100.0 * cpu.as_secs_f64() / wall.as_secs_f64()),
             peak_rss_mb: peak_rss_mb(),
             due_to_paint: Spread::of(&self.due_to_paint_us),
@@ -129,6 +130,8 @@ pub struct Summary {
     pub late: u64,
     /// Pictures we received but replaced before the window drew them.
     pub unseen: u64,
+    /// Audio buffers libVLC played: above 0 when the file's sound came out.
+    pub audio_buffers: u64,
     pub cpu_percent: Option<f64>,
     pub peak_rss_mb: Option<f64>,
     pub due_to_paint: Spread,
@@ -154,7 +157,7 @@ impl fmt::Display for Summary {
         write!(
             f,
             "secs={:.1} fps={:.1} offered={} late={} unseen={} dropped={:.2}% cpu={}% rss={}MB \
-             due_to_paint={} paint_cost={} input_to_paint={}",
+             due_to_paint={} paint_cost={} input_to_paint={} audio_buffers={}",
             self.seconds,
             self.presented_fps,
             self.offered,
@@ -166,6 +169,7 @@ impl fmt::Display for Summary {
             spread(self.due_to_paint),
             spread(self.paint_cost),
             spread(self.input_to_paint),
+            self.audio_buffers,
         )
     }
 }
