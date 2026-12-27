@@ -2786,7 +2786,7 @@ msgid "How many shades each of red, green and blue keeps: fewer is flatter."
 msgstr ""
 
 #: src/settings/registry/entries/performance.rs
-msgid "How many threads decode video. 0 lets VLC choose for this computer."
+msgid "How many threads decode video. 0 lets VLC choose for this computer, up to 6. Fewer threads use less memory with 4K video; too few and it stutters."
 msgstr ""
 
 #: src/settings/registry/entries/recording.rs
