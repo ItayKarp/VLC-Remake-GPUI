@@ -101,6 +101,7 @@ libvlc_api! {
     libvlc_get_version: fn() -> *const c_char;
     libvlc_media_new_path: fn(*mut Instance, *const c_char) -> *mut Media;
     libvlc_media_release: fn(*mut Media);
+    libvlc_media_add_option: fn(*mut Media, *const c_char);
     libvlc_media_get_stats: fn(*mut Media, *mut MediaStats) -> c_int;
     libvlc_media_parse: fn(*mut Media);
     libvlc_media_tracks_get: fn(*mut Media, *mut *mut *mut MediaTrackC) -> c_uint;

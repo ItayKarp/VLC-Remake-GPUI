@@ -2,7 +2,8 @@
 //! the thread that first grabs (the thumbnailer's), decoding in software into small BGRA
 //! pictures. A grab opens the file at the asked time (`:start-time`), takes the first picture
 //! shown, and stops. libVLC decodes the frames before that time without showing them, so the
-//! picture is the one at that time.
+//! picture is the one at that time; a grabber set to keyframes (`:input-fast-seek`) skips that
+//! and shows the keyframe before it.
 
 use std::ffi::{CString, c_void};
 use std::path::Path;
@@ -14,18 +15,41 @@ use super::api::{Event, Instance, LibVlc, MediaPlayer};
 use super::decoding::SOFTWARE_DECODING;
 use super::events::{ENCOUNTERED_ERROR, END_REACHED};
 use super::frame_sink::FrameSink;
-use super::preview::ARGUMENTS;
+use super::system_options::HELPER_THREADS_ARGUMENT;
 use super::vmem::{self, Vmem};
-use crate::engine::thumbnail::{Frame, FrameGrabber, Grab, MAX_HEIGHT, MAX_WIDTH};
+use crate::engine::thumbnail::{Frame, FrameGrabber, Grab, GrabSettings};
 
 /// How long one grab may take, opening included, before the file counts as having no picture
 /// there.
 const GRAB_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// The grabber instance's arguments: no audio output, subtitles, on-screen text or title, and
+/// software decoding (hardware decoding drops rotated video and competes with the main player)
+/// on few threads (it decodes single pictures, and every thread holds decoded pictures).
+const ARGUMENTS: [&str; 7] = [
+    "--no-video-title-show",
+    "--no-audio",
+    "--no-spu",
+    "--no-osd",
+    "--no-sub-autodetect-file",
+    "--avcodec-hw=none",
+    HELPER_THREADS_ARGUMENT,
+];
+/// Starts playback at the keyframe before the start time, not at the time itself.
+const KEYFRAME_SEEK: &str = ":input-fast-seek";
+
 /// A [`FrameGrabber`] on libVLC. libVLC is loaded the first time it grabs.
 #[derive(Default)]
 pub struct LibVlcThumbnails {
+    settings: GrabSettings,
     state: State,
+}
+
+impl LibVlcThumbnails {
+    /// A grabber that grabs as `settings` say.
+    pub fn new(settings: GrabSettings) -> Self {
+        Self { settings, state: State::Unloaded }
+    }
 }
 
 /// Whether the grabber has its player yet.
@@ -43,7 +67,7 @@ enum State {
 impl FrameGrabber for LibVlcThumbnails {
     fn grab(&mut self, path: &Path, at: Duration) -> Grab {
         if matches!(self.state, State::Unloaded) {
-            self.state = match Grabber::new() {
+            self.state = match Grabber::new(self.settings) {
                 Ok(grabber) => State::Loaded(grabber),
                 Err(error) => {
                     tracing::warn!("library: no thumbnails: {error:#}");
@@ -73,6 +97,7 @@ struct Grabber {
     player: *mut MediaPlayer,
     sink: Arc<FrameSink>,
     signals: Receiver<Signal>,
+    keyframes: bool,
     /// Kept alive until the player is released: libVLC's video callbacks point at it.
     vmem: Option<Arc<Vmem>>,
     /// Kept alive until the player is released: the event callback points at it.
@@ -84,7 +109,7 @@ struct Grabber {
 unsafe impl Send for Grabber {}
 
 impl Grabber {
-    fn new() -> anyhow::Result<Self> {
+    fn new(settings: GrabSettings) -> anyhow::Result<Self> {
         let vlc = super::library()?;
         let instance = super::new_instance(&vlc, &ARGUMENTS)?;
         // SAFETY: the instance is live.
@@ -99,7 +124,7 @@ impl Grabber {
         let shown = sender.clone();
         // An error means the grabber is gone; nobody is left to tell.
         let notify = Box::new(move || drop(shown.send(Signal::Picture)));
-        let sink = Arc::new(FrameSink::new((MAX_WIDTH, MAX_HEIGHT), notify));
+        let sink = Arc::new(FrameSink::new(settings.bounds, notify));
         let vmem = Arc::new(Vmem::new(sink.clone()));
         vmem::install(&vlc, player, &vmem);
         let callback = Box::new(sender);
@@ -112,7 +137,8 @@ impl Grabber {
             }
         }
         let (vmem, callback) = (Some(vmem), Some(callback));
-        Ok(Self { vlc, instance, player, sink, signals, vmem, callback })
+        let keyframes = settings.keyframes;
+        Ok(Self { vlc, instance, player, sink, signals, keyframes, vmem, callback })
     }
 
     /// The picture of the file at `path` at `at`, if one shows in time.
@@ -135,7 +161,8 @@ impl Grabber {
     fn start(&self, path: &Path, at: Duration) -> bool {
         let Ok(text) = CString::new(path.to_string_lossy().into_owned()) else { return false };
         let start = format!(":start-time={:.3}", at.as_secs_f64());
-        let options = SOFTWARE_DECODING.iter().copied().chain([start.as_str()]);
+        let seek = self.keyframes.then_some(KEYFRAME_SEEK);
+        let options = SOFTWARE_DECODING.iter().copied().chain([start.as_str()]).chain(seek);
         let options: Vec<CString> =
             options.map(|option| CString::new(option).expect("no NUL in options")).collect();
         let api = &self.vlc.api;
@@ -203,6 +230,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::engine::thumbnail::{MAX_HEIGHT, MAX_WIDTH};
 
     #[test]
     #[ignore = "needs libVLC and the S1.1 test media (see `libvlc/tests.rs`)"]
@@ -224,5 +252,25 @@ mod tests {
         assert_ne!(frame.bgra, later.bgra, "a different time shows a different picture");
         assert_eq!(grabber.grab(&video, Duration::from_secs(600)), Grab::Nothing);
         assert_eq!(grabber.grab(&media.join("audio-only.flac"), Duration::ZERO), Grab::Nothing);
+    }
+
+    #[test]
+    #[ignore = "needs libVLC and the S1.1 test media (see `libvlc/tests.rs`)"]
+    fn a_keyframe_grabber_grabs_pictures_of_its_own_size() {
+        // SAFETY: the ignored libVLC tests run on one thread (`--test-threads 1`).
+        unsafe { crate::engine::libvlc::runtime::prepare_environment() };
+        let media = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/spike-media");
+        let video = media.join("1080p60-h264.mp4");
+        let mut grabber =
+            LibVlcThumbnails::new(GrabSettings { bounds: (480, 270), keyframes: true });
+        let mut pictures = Vec::new();
+        for secs in [10, 40] {
+            let Grab::Frame(frame) = grabber.grab(&video, Duration::from_secs(secs)) else {
+                panic!("the test video has a picture at {secs} s");
+            };
+            assert!(frame.height == 270 && frame.width <= 480 && frame.width > 480 - 16);
+            pictures.push(frame.bgra);
+        }
+        assert_ne!(pictures[0], pictures[1], "a different time shows a different picture");
     }
 }

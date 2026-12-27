@@ -60,9 +60,11 @@ impl MainWindow {
 
     /// Handles the player's audio events.
     pub(super) fn on_audio_event(&mut self, event: &PlayerEvent, cx: &mut Context<Self>) {
-        // A new length, or none, says whether the seek bar can show the media's waveform.
+        // A new length, or none, says whether the seek bar can show the media's waveform, and
+        // a video's preview strip needs its length.
         if matches!(event, PlayerEvent::DurationChanged(_)) {
             self.sync_waveform(cx);
+            self.sync_strip(cx);
         }
         let Some((player, _)) = &self.player else { return };
         match event {

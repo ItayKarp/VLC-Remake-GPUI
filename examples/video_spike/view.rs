@@ -32,7 +32,8 @@ const SYNTHETIC_INPUT_AT: [(f32, f32); 2] = [(1200.0, 684.0), (640.0, 360.0)];
 
 /// Opens `options.file` and a window playing it.
 pub fn open(options: &Options, vlc: Arc<LibVlc>, cx: &mut App) -> Result<()> {
-    let mut player = Player::open(vlc, &options.file, &options.vlc_arguments)?;
+    let mut player =
+        Player::open(vlc, &options.file, &options.vlc_arguments, &options.media_settings)?;
     player.parse();
     let geometry = player.video_geometry();
     println!("video track: {geometry:?}");

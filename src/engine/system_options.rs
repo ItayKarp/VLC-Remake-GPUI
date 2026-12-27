@@ -28,7 +28,7 @@ pub struct SystemOptions {
     pub post_processing: u8,
     /// Which frames skip H.264's loop filter, 0 (none) to 4 (all).
     pub skip_loop_filter: u8,
-    /// How many threads decode video; 0 lets the decoder choose.
+    /// How many threads decode video; 0 lets the app choose for this computer.
     pub decoding_threads: u32,
     /// Whether late pictures are dropped to keep sound and picture together.
     pub drop_late_frames: bool,
