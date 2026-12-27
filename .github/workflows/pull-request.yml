@@ -1,0 +1,38 @@
+# A pull request is squashed into one commit: its title becomes the commit's
+# first line and its description the rest. release-please and the release
+# notes read them, so both are checked before the merge (AGENTS.md).
+name: Pull request
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+concurrency:
+  group: pull-request-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  words:
+    # The rule that protects main asks for this name (.github/main-ruleset.json).
+    name: Title and description
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The title has the right form and every change a description
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 .github/notes.py pull
+      - name: So has every commit on the branch
+        if: always()
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 .github/notes.py check "$BASE..$HEAD"

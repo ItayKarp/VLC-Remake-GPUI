@@ -7,8 +7,8 @@ lawyer's review before a commercial or wide public release.
 
 ## Release blockers
 
-Until each is settled, no public release (a GitHub release from `main`, a store listing or a
-package in a distribution):
+Until each is settled, no public release (merging release-please's pull request, a store listing
+or a package in a distribution):
 
 1. **The name and icon** (S9.9.1): written permission from VideoLAN to call the app "VLC" and
    use the cone, or a distinct name and icon.

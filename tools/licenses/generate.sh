@@ -30,5 +30,7 @@ splice @LGPL@ "$work/lgpl" <"$here/libvlc.html" | splice @GPL@ "$work/gpl" >"$wo
 
 cd "$root"
 cargo about generate --frozen --fail -c about.toml "$here/about.hbs" -o "$work/crates"
-splice @LIBVLC_NOTICE@ "$work/libvlc" <"$work/crates" >"$out"
+# The app itself is listed too: the comment has release-please update its version.
+splice @LIBVLC_NOTICE@ "$work/libvlc" <"$work/crates" |
+  sed 's|<li>RedesignedVLC .*</li>|& <!-- x-release-please-version -->|' >"$out"
 echo "wrote $out ($(wc -c <"$out" | tr -d ' ') bytes)"

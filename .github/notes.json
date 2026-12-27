@@ -1,0 +1,53 @@
+{
+  "areas": [
+    {
+      "name": "Playback",
+      "scopes": [
+        "playback",
+        "video",
+        "audio",
+        "subtitles"
+      ]
+    },
+    {
+      "name": "Library and playlists",
+      "scopes": [
+        "library",
+        "playlists",
+        "podcasts"
+      ]
+    },
+    {
+      "name": "Recording, converting and streaming",
+      "scopes": [
+        "recording",
+        "convert",
+        "cast",
+        "stream",
+        "remote"
+      ]
+    },
+    {
+      "name": "Windows, menus and settings",
+      "scopes": [
+        "ui",
+        "settings",
+        "i18n",
+        "a11y"
+      ]
+    },
+    {
+      "name": "Installing and updating",
+      "scopes": [
+        "packaging",
+        "updates"
+      ]
+    },
+    {
+      "name": "Everything else",
+      "scopes": [
+        ""
+      ]
+    }
+  ]
+}

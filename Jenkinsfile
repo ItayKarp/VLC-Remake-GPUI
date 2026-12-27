@@ -1,16 +1,17 @@
 // CI for RedesignedVLC (S0.8.1): formatting, then clippy and the tests on Linux, then
-// SonarQube analysis with its quality gate, then, on the way to `main`, a release build and a
-// GitHub release.
+// SonarQube analysis with its quality gate, and packages for each release.
 //
-// Changes reach `main` only through pull requests: feature branch → `dev` → `staging` →
-// `main`. How much runs depends on where the change is going (`ciLevel`):
-// - into `dev` (and `dev` itself): nothing. These pull requests merge without CI.
-// - into `staging` (and `staging` itself): everything but the release build. GitHub requires
-//   it to pass, and the pull request to come from `dev`.
-// - into `main` (and `main` itself): everything, plus a release build of both backends together
-//   (the `all` cell) packaged as Linux .deb, .rpm and .tar.gz artifacts. GitHub requires it to
-//   pass, the pull request to come from `staging` and Cargo.toml's version not to be released
-//   yet. A merge into `main` publishes the packages as the GitHub release `v<version>`.
+// Changes reach `main` only through squashed pull requests from feature branches, and
+// release-please makes the versions (AGENTS.md, "Changes and releases"). What runs (`isChecked`,
+// `needsPackages`):
+// - pull requests into `main`, and `main` itself: everything but the release build. GitHub
+//   requires it to pass before a merge.
+// - release-please's own pull request: also the release build, packaged as Linux .deb, .rpm and
+//   .tar.gz artifacts, so a release that doesn't build is found before it is made.
+// - `main` once release-please has made a release: also the release build, of the release's tag,
+//   whose packages are added to the GitHub release. A build that fails or is overtaken by the
+//   next merge leaves the release without packages, and the next build of `main` adds them.
+// - other branches, and pull requests into them: nothing.
 //
 // Runs on one always-on Raspberry Pi (arm64 Linux) that hosts Jenkins, SonarQube and the
 // build agent, triggered by GitHub's push and pull request webhooks. Windows and macOS aren't
@@ -40,6 +41,12 @@
 // fails on everything an uncached one does. The Cache stage clears the cache when it outgrows
 // CARGO_CACHE_LIMIT_GB or the disk runs low, so it never fills the disk. The `all` cell's tests
 // run under cargo-llvm-cov, giving SonarQube its coverage without a second build and test run.
+
+import groovy.transform.Field
+
+/** The release this build made packages for, like 'v0.2.0'; empty when it made none. */
+@Field
+String packagedRelease = ''
 
 pipeline {
     agent none
@@ -78,21 +85,10 @@ pipeline {
     }
 
     stages {
-        stage('Promotion rules') {
-            when {
-                beforeAgent true
-                allOf { changeRequest(); expression { ciLevel() != 'none' } }
-            }
-            agent { label "${env.LINUX_AGENT}" }
-            steps {
-                checkPromotion()
-            }
-        }
-
         stage('Cache') {
             when {
                 beforeAgent true
-                expression { ciLevel() != 'none' }
+                expression { isChecked() }
             }
             agent { label "${env.LINUX_AGENT}" }
             steps {
@@ -114,7 +110,7 @@ pipeline {
         stage('Format') {
             when {
                 beforeAgent true
-                expression { ciLevel() != 'none' }
+                expression { isChecked() }
             }
             agent { label "${env.LINUX_AGENT}" }
             steps {
@@ -126,7 +122,7 @@ pipeline {
         stage('Linux') {
             when {
                 beforeAgent true
-                expression { ciLevel() != 'none' }
+                expression { isChecked() }
             }
             matrix {
                 axes {
@@ -192,14 +188,15 @@ pipeline {
                         // checked, for 12 minutes a build on the Pi.
                         when {
                             allOf {
-                                expression { ciLevel() == 'release' }
                                 expression { env.BACKENDS == 'all' }
+                                expression { needsPackages() }
                             }
                         }
                         steps {
+                            checkoutRelease()
                             // The shipping profile, thin LTO and one codegen unit, since this
                             // build is what gets released: far slower to build and link on a Pi
-                            // than the others, but it only runs on the way to `main`.
+                            // than the others, but it only runs for releases.
                             runCargo "build --release ${env.FEATURES}"
                             packageLinux()
                         }
@@ -211,7 +208,7 @@ pipeline {
         stage('SonarQube') {
             when {
                 beforeAgent true
-                expression { ciLevel() != 'none' }
+                expression { isChecked() }
             }
             agent { label "${env.LINUX_AGENT}" }
             steps {
@@ -226,7 +223,7 @@ pipeline {
                 script {
                     def scanner = tool env.SONAR_SCANNER_TOOL
                     withSonarQubeEnv(env.SONARQUBE_SERVER) {
-                        sh "\"${scanner}/bin/sonar-scanner\" -Dsonar.projectVersion=\"${crateVersion()}\" ${sonarProject()}"
+                        sh "\"${scanner}/bin/sonar-scanner\" -Dsonar.projectVersion=\"${crateVersion()}\""
                     }
                 }
             }
@@ -237,7 +234,7 @@ pipeline {
             // Jenkins webhook (Administration > Configuration > Webhooks, pointing at
             // <jenkins>/sonarqube-webhook/).
             when {
-                expression { ciLevel() != 'none' }
+                expression { isChecked() }
             }
             steps {
                 timeout(time: 15, unit: 'MINUTES') {
@@ -249,13 +246,13 @@ pipeline {
         stage('Release') {
             when {
                 beforeAgent true
-                branch 'main'
+                allOf { branch 'main'; expression { packagedRelease != '' } }
             }
             agent { label "${env.LINUX_AGENT}" }
             steps {
                 unstash 'package'
                 withCredentials([string(credentialsId: env.RELEASE_CREDENTIALS_ID, variable: 'GH_TOKEN')]) {
-                    sh "bash ci/release.sh 'v${releaseVersion()}'"
+                    sh "bash ci/release.sh publish '${packagedRelease}'"
                 }
             }
         }
@@ -278,36 +275,31 @@ void runCargo(String args) {
     """
 }
 
-/**
- * How much this build checks, by the branch the change is going to: 'release' for `main`
- * (everything, with the release build), 'test' for `staging` (everything but the release
- * build) and 'none' for the rest, which reach `staging` before anything is enforced.
- */
-String ciLevel() {
-    def branch = env.CHANGE_TARGET ?: env.BRANCH_NAME
-    return [main: 'release', staging: 'test'][branch] ?: 'none'
+/** Whether this build checks anything: it is `main`, or a pull request into it. */
+boolean isChecked() {
+    return (env.CHANGE_TARGET ?: env.BRANCH_NAME) == 'main'
 }
 
 /**
- * Fails a pull request that skips a step of dev → staging → main, or that would release a
- * version `main` already released.
+ * Whether this build makes packages: for release-please's pull request, and on `main` when the
+ * release of Cargo.toml's version has none yet. Asked late in the build, since release-please
+ * makes the release a minute after the merge that also starts this build.
  */
-void checkPromotion() {
-    def source = [staging: 'dev', main: 'staging'][env.CHANGE_TARGET]
-    if (source && env.CHANGE_BRANCH != source) {
-        error "Pull requests into ${env.CHANGE_TARGET} come from ${source}, not ${env.CHANGE_BRANCH}"
+boolean needsPackages() {
+    if (env.CHANGE_BRANCH) {
+        return env.CHANGE_BRANCH.startsWith('release-please--')
     }
-    if (env.CHANGE_TARGET == 'main') {
-        def tag = "v${crateVersion()}"
-        def released = sh(
-            returnStatus: true,
-            script: "git ls-remote --exit-code --tags 'https://github.com/${env.GITHUB_REPO}.git' 'refs/tags/${tag}' > /dev/null"
-        ) == 0
-        if (released) {
-            error "${tag} is already released: bump the version in Cargo.toml"
-        }
-        echo "Merging releases ${tag}"
+    return sh(returnStatus: true, script: "bash ci/release.sh pending 'v${crateVersion()}'") == 0
+}
+
+/** On `main`, checks out the release's tag: `main` may have moved on since. */
+void checkoutRelease() {
+    if (env.CHANGE_BRANCH) {
+        return
     }
+    def tag = "v${crateVersion()}"
+    sh "git fetch 'https://github.com/${env.GITHUB_REPO}.git' 'refs/tags/${tag}' && git checkout --detach FETCH_HEAD"
+    packagedRelease = tag
 }
 
 /** The packages' version: the crate's, marked as a pre-release everywhere but `main`. */
@@ -325,17 +317,6 @@ void packageLinux() {
     sh "bash ci/package-linux.sh \"\${CARGO_TARGET_DIR:-target}/release/RedesignedVLC\" '${releaseVersion()}'"
     archiveArtifacts artifacts: 'dist/*', fingerprint: true
     stash name: 'package', includes: 'dist/*'
-}
-
-/**
- * The SonarQube project this build reports to: one per long-lived branch, since the Community
- * Build analyzes one branch per project. A pull request reports to its target's project, as
- * the merge it builds is what that branch would become.
- */
-String sonarProject() {
-    def branch = env.CHANGE_TARGET ?: env.BRANCH_NAME
-    def key = branch == 'main' ? 'redesigned-vlc' : "redesigned-vlc-${branch}"
-    return "-Dsonar.projectKey=${key} -Dsonar.projectName='RedesignedVLC (${branch})'"
 }
 
 /**

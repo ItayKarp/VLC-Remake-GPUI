@@ -9,8 +9,8 @@
 Settings → General has "Check for updates automatically", off by default as the design shows.
 With it on, the app should find a new version, show its release notes, download it, check it
 wasn't tampered with, and install it without interrupting playback, then come back to the
-previous version if the new one doesn't start. Releases are GitHub releases that CI publishes
-from `main` (`ci/release.sh`), in the formats S9.4 builds: a DMG on macOS, an MSI on Windows,
+previous version if the new one doesn't start. Releases are GitHub releases that release-please
+makes and CI adds packages to (`ci/release.sh`), in the formats S9.4 builds: a DMG on macOS, an MSI on Windows,
 an AppImage, `.deb`, `.rpm` and a Flatpak on Linux.
 
 ## Decision
